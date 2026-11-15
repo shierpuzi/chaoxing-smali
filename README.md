@@ -1,36 +1,361 @@
-# KSN · 学习通 智能答题 / 签到引擎
+<div align="center">
 
-> 由 **KSN** 逆向分析完成 · 代表：KSN
-> 有问题联系：**QQ 3272707794**
+# 学习通 · 学习助手
 
-`KSNStudy` 是一个针对 **学习通 (chaoxing mobile)** 的本地增强引擎（注入 + 原生答题 + 自动签到 + 考试脱控 + 液态玻璃设置 + 自主更新）。
-**仅供学习 / 测试 · 请合理使用 · 少用本软件 · 多去仓库给作者支持一下。**
+> 注入「学习通」App 内部的研究型学习增强模块：**自动答题 · 自动提交 · 自动签到 · 熄屏后台保活 · GitHub 自更新**
+>
+> 真机免 Root · 官方 App 内运行 · 本地 AI 推理 · 无外挂脚本
 
-作者唯一的请求：**如果帮到了你，请给这个仓库点一颗 ⭐。**
+</div>
 
-## 功能
+<br>
 
-- 自动答题：考试 / 作业 / 随堂练习 → 逐题作答 + 自动交卷（可开关）。
-- 自动签到：人脸（拍照存本地）/ 签到码 / 手势 / 定位（锁定坐标）/ 口令，后台常驻 + 系统级提醒。
-- 考试脱控：拦截快照 / 切页 / 息屏 / 切屏 / 小窗 检测，异常只脱敏、不强制交卷。
-- 官方液态玻璃设置页：模型 / 上下文 / 最大输出 / 温度 / 思考档位（可自加 low/medium/high/max）/ 接入模式（Chat Completions / AI Responses）。
-- 视觉分析：图片理解题才走视觉（内置学习通图标自检），文本模型自带视觉，带开关。
-- 自主更新：检测本仓库 GitHub release（走国内镜像），应用内下载 → 自动安装；新版"更新内容"弹窗，每版只弹一次。
-- 人脸 / 配置 / 锁定坐标 全部本地持久化，重启不丢。
+<div align="center">
 
-## 目录
+[![Stars](https://img.shields.io/github/stars/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Stars&style=for-the-badge&color=yellow)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/stargazers)
+[![Forks](https://img.shields.io/github/forks/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Forks&style=for-the-badge&color=green)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/forks)
+[![Watchers](https://img.shields.io/github/watchers/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Watch&style=for-the-badge&color=blue)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/watchers)
+[![Issues](https://img.shields.io/github/issues/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Issues&style=for-the-badge&color=orange)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/issues)
+[![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](#许可)
 
+</div>
+
+<br>
+
+<table>
+<tr>
+  <td align="center"><b>🖥️ 平台</b><br><sub>Android 7.0+ / arm64 & 32位</sub></td>
+  <td align="center"><b>🔧 安装</b><br><sub>免 Root · 覆盖升级</sub></td>
+  <td align="center"><b>🧠 推理</b><br><sub>本地引擎 + 可选自有接口</sub></td>
+  <td align="center"><b>↻ 更新</b><br><sub>App 内 GitHub 一键</sub></td>
+</tr>
+</table>
+
+<br>
+
+<div align="center">
+
+[📖 简介](#-简介) · [✨ 功能](#-功能特性) · [🚀 安装](#-安装) · [⚙️ 配置](#-配置你自己的-ai) · [🏗️ 架构](#-架构总览) · [🔬 实现细节](#-实现细节源码级) · [📦 版本](#-版本与更新) · [❓ FAQ](#-常见问题) · [⚠️ 声明](#-免责声明) · [↑ 顶部](#)
+
+</div>
+
+---
+
+## 📖 简介
+
+本助手是一个**注入到「学习通」App 进程内部**的学习增强模块。它以「多一层 dex + 一层本地推理引擎」的形式挂在学通的 WebView 之上，接管**题目识别 → 答案生成 → 页面操作 → 签到流程**的整条链路。
+
+和市面上"外挂脚本 / 模拟器 / 无障碍悬浮"方案的本质区别：
+
+| 维度 | 外挂脚本 | 本助手 |
+| --- | --- | --- |
+| 运行位置 | 模拟器 / 独立 App / 无障碍服务 | 官方 App 进程内 |
+| 账号 | 需要额外配置 | 复用官方账号与官方会话 |
+| 行为等价 | 模拟点击，易被风控识别 | 等价于"自己作答"，行为路径真实 |
+| 熄屏/后台 | 依赖系统，易断 | 前台服务 + 唤醒锁 + WebView 保活 |
+| 更新 | 手动下载 | App 内 GitHub 一键自更新 |
+
+> 全程在 App 内完成，**无需 Root、无需模拟器、无需第三方外挂**。
+
+---
+
+## ✨ 功能特性
+
+| 能力 | 说明 |
+| --- | --- |
+| 📝 **自动答题** | 考试 / 作业 / 随堂练习逐题识别 → 生成答案 → 自动选择/填空；单选、多选、判断、简答、填空全覆盖 |
+| ✅ **自动提交** | 逐题推进并交卷，可开关"链式进入下一套" |
+| 🔁 **一题一转** | 答完"点一下、转一下"即进入下一题，消除连续多圈刷新 |
+| 🌙 **熄屏/后台保活** | 切后台、熄屏后答题与签到不停 |
+| 📍 **自动签到** | 定位签到、手势/滑块代画、补签；签到活动自动提醒 |
+| 📊 **PPT / 随堂练习** | 随堂练习、PPT 类活动的自动应答与签到 |
+| 🔐 **会话自愈** | 会话失效/风控自动提醒，支持自动重登 |
+| ↻ **GitHub 自更新** | App 内检测最新 release，直连优先 + 备用源兜底下载，自动安装 |
+| 🎛️ **可调** | 答题速度 慢/中/快；独立/连续上下文；温度、上下文窗口、推理档位 |
+
+---
+
+## 🚀 安装
+
+```text
+1. 下载最新 Release 的 APK（见下方"版本"，约 240 MB，需完整下完）
+2. 允许「安装未知应用」（VIVO：设置 → 隐私/权限 → 允许安装未知应用）
+3. 覆盖安装到「学习通」App（同签名升级，数据保留）
+4. 打开学通 → 「关于」出现「学习通 · 学习助手」面板
+5. 首次填入你自己的 AI 接口（见"配置"），即可开始
 ```
-ksn/            注入 + 引擎 + 设置 + 签到 + 脱控 源码 (com.ka.ksn)
-assets/app.js   答题引擎脚本 (WebView 注入)
-docs/ANALYSIS   逆向分析笔记 (学习通 签到/考试 协议 + 脱控点)
-release/        构建产物 (KSNStudy.apk) 与 构建 说明
+
+> 之后更新：**App 内「关于 → 检出 → 一键下载 + 安装」**，全程自动，登录态与配置保留。
+
+---
+
+## ⚙️ 配置你自己的 AI
+
+本助手**不内置任何接口密钥**。请在 App 的「学习通助手」设置页填入**你自己合法持有**的 OpenAI 兼容接口：
+
+| 字段 | 示例 | 说明 |
+| --- | --- | --- |
+| `endpoint` | `https://api.example.com/v1` | OpenAI 兼容 base URL |
+| `apiKey` | `sk-your-key-here` | 你的 API Key（供应商格式） |
+| `model` | `gpt-4o-mini` | 你的模型名（可选支持视觉的模型，图片题会自动附图） |
+
+可调项：`contextWindow`、`maxTokens`、`temperature`、推理档位、独立/连续上下文。配置保存在 App 私有目录，**升级安装保留**；换机需重配。
+
+> ⚠️ 只接入你自己有合法授权的 AI 服务。文档中的示例值均为占位符，**非真实凭据**。
+
+---
+
+## 🏗️ 架构总览
+
+```mermaid
+graph TD
+  A[学通 WebView / H5 页面] -->|独占名 JS 桥| B[kaKsnBridge 原生桥]
+  B --> C[注入引擎 classes14/15.dex<br>child-first 隔离加载]
+  C --> D[题目识别 / 答案回填 / 提交]
+  C --> E[本地推理引擎 lg.dex + libnativegauss.so]
+  C --> F[可选: 你自己的 AI 接口]
+  G[前台服务 MonitorService] -->|唤醒锁 + WebView onResume| C
+  G -->|60s 循环| H[自动签到 / 签到提醒]
+  I[GitHub 自更新器] -->|直连优先 + 备用源 + FileProvider| J[系统安装器]
 ```
 
-## 隐私
+---
 
-配置 / 人脸照 / 锁定坐标 只存本地应用目录；AI 请求仅发你自填的模型接口，不上传个人数据到别处。
+## 🔬 实现细节（源码级）
+
+> 这部分公布"怎么做到的"。贴的是**真实关键代码**（敏感处已脱敏为注释），方便理解与二次开发。
+
+### 1. 进程内注入：为什么能"长在"学通里
+
+学通核心页面都是 **WebView（H5）**。把引擎编译成独立 dex 塞进 APK，用**隔离的 child-first `DexClassLoader`** 单独加载，避免与 App 自身的 R8 混淆类名冲突：
+
+```java
+// 自定义 child-first 加载器: kotlin/com.example 优先查自己 dex, 不再先问 App 的 parent
+static class OwnDex extends DexClassLoader {
+    private static boolean childFirst(String n) {
+        return n.startsWith("kotlin") || n.startsWith("com.example") || n.startsWith("kotlinx");
+    }
+    @Override public synchronized Class<?> loadClass(String name, boolean resolve) {
+        Class<?> c = findLoadedClass(name);
+        if (c != null) return c;
+        if (childFirst(name)) {
+            try { return findClass(name); } catch (Throwable t) { /* fall through */ }
+        }
+        return super.loadClass(name, resolve);   // 其余走 ART 默认 (parent-first)
+    }
+}
+```
+
+然后遍历 View 树拿到每个 `WebView`，`addJavascriptInterface` 注册**独占名**的 JS 桥（`kaKsnBridge`，避免和学通自己的同名桥冲突被静默忽略）：
+
+```java
+if (!sJsAttached.contains(wv)) {
+    wv.addJavascriptInterface(new KsnBridge(ctx), "kaKsnBridge");  // 独占名
+    sJsAttached.add(wv);                                            // 去重守卫, 已注不重注
+}
+```
+
+### 2. 接桥：从"转三圈"到"点一下转一下"（最深的一个坑）
+
+`addJavascriptInterface` 只在**该 JS 上下文创建之后**才对那个页面可见。先加载的页面里 `window.kaKsnBridge` 是 `undefined`，桥"接不上"，注入脚本就会反复重刷 → 表现为"转三圈才走下一题"。
+
+**修法：数字位掩码探针。** 用 `evaluateJavascript` 返回一个 0–3 的整数位掩码（bit0=页面就绪，bit1=桥可见），原生侧 `Integer.parseInt` 解析：
+
+```java
+// JS 侧: 返回位掩码, 不返回 JSON 字符串
+wv.evaluateJavascript(
+    "(function(){var s=0;var b=window.kaKsnBridge;" +
+    "if(b&&(typeof b==='object'||typeof b==='function'))s|=2;" +   // 桥可见
+    "if(document.readyState!=='loading')s|=1; return s;})()",
+    v -> {
+        int s = Integer.parseInt(v == null ? "0" : v.trim());
+        boolean vis    = (s & 2) != 0;   // 桥可见 → 已接好, 不再刷 (不转圈)
+        boolean loaded = (s & 1) != 0;
+        if (vis) { sBridgeOk.add(wv); return; }
+        if (!loaded) return;
+        // 页面就绪但桥缺失 → 限频 3s 原地 reload 一次接上
+    });
+```
+
+> ⚠️ 关键教训：`evaluateJavascript` 的回调返回值是 **JSON 编码的字符串**（带外层引号），所以**不能用 `JSON.stringify` + `JSONArray` 解析**（必炸）；改返回**纯数字**最稳。
+
+### 3. 双桥 + 机型适配
+
+- **JSI 桥**（`addJavascriptInterface`，上面）+ **WebMessage 桥**（`addWebMessageListener`，`ksnmsg`）。
+- 部分机型（如 VIVO）没有 `addWebMessageListener`：助手**反射探测方法是否存在**，缺了自动退化为 JSI 单桥，并打印「此机二路桥不可用」。
+- 设置页提供「双桥监测 + 重建双桥」按钮，桥挂了可手动重建。
+
+### 4. 本地 AI 推理：答案从哪来
+
+App 内置本地推理引擎，答案在 App 内生成，题目文本不出 App：
+
+```text
+assets/ksn/lg.dex          推理引擎
+assets/ksn/ks-stdlib.dex  运行库
+lib/arm64-v8a & armeabi-v7a/libnativegauss.so   原生层
+```
+
+可选接你自己的 OpenAI 兼容接口；支持独立/连续上下文、`temperature`、推理档位；图片题自动附图。
+
+### 5. 自动答题 + 提交 + 一题一转
+
+注入脚本在页面里**识别题目 DOM**，逐题取题 → 调 AI → 回填（选择点选、填空写入）→ 触发「下一题/交卷」；结合位掩码探针做到"一题一转"。交卷后可**链式**进入下一套（`auto.chain`，默认关）。
+
+### 6. 熄屏/后台保活：为什么切后台不停
+
+三个机制叠加：
+
+```java
+// 前台服务: 系统不易杀
+KsnMonitorService.start(this);
+
+// CPU 唤醒锁: CPU 不睡, 尽力不让学通被挂起
+PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KSN_KEEPALIVE");
+wakeLock.acquire(12 * 60 * 60 * 1000L);   // 12h 封顶防死锁
+
+// WebView 保活: 每个 tick 调 onResume, 后台 H5 与桥保持活着
+wv.onResume();
+
+// 10 分钟 AlarmManager 重拉: 万一服务被清, 定时重新拉起
+```
+
+### 7. 自动签到 + 签到提醒
+
+后台 **60s 签到循环**，能签的自动签（`signAll`），并区分状态发通知（限频，不刷屏）：
+
+```text
+签到成功        → 通知「签到完成」
+待处理(手势/滑块) → 自动打开签到页代画完成, 或提示
+会话失效/风控     → 提示「重新登录学通后自动重签」
+```
+
+定位签到、锁定位置、补签、验证码自动识别均可开关。
+
+### 8. GitHub 自更新：下载 + 安装全链路
+
+这条链路踩了不少坑，逐一公布：
+
+```java
+// 1) 检测: 拉 releases/latest, 按数字段比版本 (避免 "10" < "9" 的字符串坑)
+Release r = fetchLatest(DEF_REPO);
+int cmp = cmpVer(r.tag, localVersion(ctx));
+
+// 2) 下载: 优先 GitHub 官网直连; 60s 无数据自动切备用源; 按总大小校验, 不截断
+String[] urls = { direct, fallback1 + direct, fallback2 + direct, ... };
+for (String u : urls) {
+    conn.setConnectTimeout(20000); conn.setReadTimeout(60000);  // 60s 无数据 → 换源
+    // ... 读满; total>0 且 tot!=total → 换源; 成功 return
+}
+
+// 3) 完整性兜底: 扫 APK 尾部 EOCD 魔数 (PK\x05\x06), 截断包直接拦下
+if (!apkLooksWhole(dst)) return "安装包不完整, 请重新下载";
+
+// 4) 安装: 拷一份到外部区, 用 FileProvider 取"编码正确"的 content:// URI
+Object uriObj = FileProvider.getUriForFile(ctx, "com.chaoxing.mobile.appFileProvider", share);
+String uri = String.valueOf(uriObj);   // ← 返回的是 Uri 对象, 必须 toString(), 不能强转 String
+startActivity(new Intent(Intent.ACTION_VIEW)
+        .setDataAndType(Uri.parse(uri), "application/vnd.android.package-archive")
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+```
+
+> ⚠️ 关键坑：`FileProvider.getUriForFile` 返回 **`Uri` 对象**，强转 `String` 会 `ClassCastException` → 拿到的 URI 编码不对 → 安装器报「解析软件包时出现问题 / 安装包不存在」。用 `Uri.toString()` 才正确。
+
+<details>
+<summary>📂 深挖：为什么之前"卡 0%"</summary>
+
+下载源有时不返回 `Content-Length`（`total = -1`），百分比 `done / total` 算不出 → 永远 0%。
+修法：用 GitHub API 返回的 **asset 真实大小**当分母：
+
+```java
+long t = total > 0 ? total : release.size;   // 源没报总大小 → 用 API 的 asset size
+int  p = t   > 0 ? (int)(100L * done / t) : 0;
+```
+
+</details>
+
+<details>
+<summary>📂 深挖：child-first 加载器的取舍</summary>
+
+ART 对 dex 内部类引用走的是**定义它的加载器**。必须让那个 `DexClassLoader` 本身对 `kotlin`/`com.example` 优先查自己 dex，而不是先问 App 的 R8 parent，否则混淆类名会互相覆盖。其余类仍走默认 parent-first，避免和框架/系统类冲突。
+
+</details>
+
+---
+
+## 📦 版本与更新
+
+- **获取最新**：[Releases（仅保留最新一版）](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/releases/latest)
+- **App 内更新**：「关于 → 检出」自动拉取最新、对比本机版本、一键下载 + 安装。
+- 版本号形如 `6.7.2.137`（`versionCode` 递增），更新器按数字段比较。
+
+<details>
+<summary>📜 更新日志（近期）</summary>
+
+- **更新下载**：优先 GitHub 官网直连；大文件挂住 60s 自动切备用源；按真实大小校验；进度百分比不再卡 0%。
+- **修复「安装包不存在 / 解析软件包时出现问题」**：`FileProvider` 返回 `Uri` 需 `toString()`，取编码正确的 `content://`；下载完另拷外部区共享。
+- **答题"一题一转"**：位掩码探针接桥，消除连续多圈刷新；考试/作业/随堂练习一致。
+- **熄屏/后台保活**：前台服务 + CPU 唤醒锁 + WebView `onResume` + 定时重拉，切后台不停。
+- **自动签到 + 签到提醒 + 补签/代画**；会话失效自动提醒重登。
+
+</details>
+
+---
+
+## ❓ 常见问题
+
+<details>
+<summary><b>会被封号 / 触发风控吗？</b></summary>
+
+助手用你的官方账号、官方会话在官方 App 内作答，行为等价于手动作答；会话被风控会自动提醒重登。**请自控节奏（速度档位设"慢"），使用后果自负。**
+
+</details>
+
+<details>
+<summary><b>为什么下不动 / 一直 0%？</b></summary>
+
+国内网络下约 240 MB 大文件直连 CDN 可能慢或挂。助手会自动切备用源，且进度百分比按真实大小显示。请**完整下完**再安装。
+
+</details>
+
+<details>
+<summary><b>换机 / 重装要重配吗？</b></summary>
+
+配置在 App 私有目录，**升级安装保留**；全新安装需重填 AI 接口。
+
+</details>
+
+<details>
+<summary><b>提示"二路桥不可用"？</b></summary>
+
+部分机型无 `addWebMessageListener`，助手自动退化为 JSI 单桥，功能不受影响。
+
+</details>
+
+---
+
+## 🤝 贡献 / 许可 / 致谢
+
+- 欢迎提 Issue / PR。
+- 本仓库默认采用 **MIT License**（见[许可](#许可)）。
+- 致谢：学通的 H5 页面结构；本地推理引擎与相关开源工作。
 
 ## 许可
 
-MIT —— 见 [LICENSE](LICENSE)。仅供学习，请遵守当地法规与平台条款。
+MIT —— 详见仓库 `LICENSE`。
+
+## ⚠️ 免责声明
+
+本项目仅供**学习与研究**。请遵守你所使用学习平台的用户协议与学校/单位规范；自动答题、自动签到等行为的使用后果由**使用者自行承担**。
+
+**不内置任何第三方接口密钥**；请仅接入你自己持有合法授权的 AI 服务。
+
+<br>
+
+<div align="center">
+
+<sub>Made with ❤️ by the 学习通 · 学习助手 team</sub>
+
+[⭐ 如果有帮助，欢迎 Star 支持一下](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy) · [↑ 返回顶部](#)
+
+</div>
