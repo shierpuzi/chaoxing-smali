@@ -1,0 +1,898 @@
+package com.ka.ksn;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ArrayAdapter;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/** KSN 智能答题 · 官方 设置 页 (高级 系统/液态玻璃 风): 卡片 分组 + 滑块 + 视觉模型 下拉.
+ *  整合 到 设置 里, 不 用 浮层 弹窗. 保存 → ksn_user.json, 答题 引擎 立即 生效, 重启 也 生效 (文件 持久).
+ *  默认 凭据 不 写 源码: 从 KsnAgnes.load(null) 的 内置 默认 取. */
+public class KsnSettingsActivity extends Activity {
+    private KsnAgnes.Cfg cfg;
+    private LinearLayout list;
+    private ScrollView sv;
+    private TextView faceCount;
+    private TextView signCodeRow;
+    private TextView bridgeStatusRow;
+    private android.os.Handler bridgePoll;
+    private Runnable bridgePollR;
+    private TextView reasoningView;
+    private TextView heroStatus;
+    private SeekBar sbCtx, sbTok, sbTemp, sbBatch;
+    private TextView vCtx, vTok, vTemp, vBatch;
+    private final int REQ_FACE=7771;
+    private final int REQ_CAM=7772;
+    private java.io.File camFile=null;
+    private static final String[] VISOPTS={"跟 文本 模型 一致","自定义 视觉 模型"};
+
+    @Override protected void onCreate(Bundle b){
+        super.onCreate(b);
+        // 浅 色 状态/导 航 条 → 消 掉 底 部 黑 条, 和 浅 蓝 页 面 融 为 一 体
+        applyLightSystemBars();
+        cfg=KsnAgnes.load(this);
+        int pad=dp(15);
+        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(new android.graphics.drawable.GradientDrawable(
+          android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[]{0xFFEAF3FF, 0xFFD8E6FB}));
+
+        LinearLayout bar=new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL); bar.setBackgroundColor(0x00000000);
+        bar.setPadding(dp(6), dp(14), dp(6), dp(14));
+        TextView back=new TextView(this); back.setText("‹"); back.setTextSize(TypedValue.COMPLEX_UNIT_SP,30);
+        back.setTextColor(0xFF1F4E8A); back.setGravity(Gravity.CENTER);
+        back.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ finish(); } });
+        bar.addView(back, lp(-2,-2,0));
+        TextView title=new TextView(this); title.setText("KSN 智能答题");
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP,19); title.setTextColor(0xFF1B1B1B);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams tl=lp(-2,-2,0); tl.leftMargin=dp(8);
+        bar.addView(title, tl);
+        root.addView(bar, lp(-1,-2,0));
+
+        sv=new ScrollView(this); sv.setFillViewport(true);
+        list=new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(pad, dp(10), pad, dp(24));
+        sv.addView(list, new ScrollView.LayoutParams(-1,-2));
+        root.addView(sv, lp(-1,0,1f));
+
+        addHero();
+
+        // ---------- 双桥 实 时 监 测 (答 题 通 道: JSI kaKsnBridge + 二 路 ksnmsg) ----------
+        addSection("双 桥 监 测 (答 题 通 道)");
+        LinearLayout bcard=addCard();
+        bridgeStatusRow=new TextView(this); bridgeStatusRow.setTextColor(0xFF444444); bridgeStatusRow.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
+        bridgeStatusRow.setPadding(dp(15),dp(10),dp(15),dp(4));
+        refreshBridgeRow();
+        bcard.addView(bridgeStatusRow, lp(-1,-2,0));
+        TextView bridgeTip=new TextView(this); bridgeTip.setTextColor(0xFF8A97A8); bridgeTip.setTextSize(TypedValue.COMPLEX_UNIT_SP,11);
+        bridgeTip.setPadding(dp(15),0,dp(15),dp(6));
+        bridgeTip.setText("实 时 监 测: 掉 了 自 动 重 建; JSI+ksnmsg 双 路 互 备, 挂 机/切 页 也 不 断");
+        bcard.addView(bridgeTip, lp(-1,-2,0));
+        addButton(bcard,"重 建 双 桥 (强 制 重 注 册 + 页 面 重 绑)", new View.OnClickListener(){ @Override public void onClick(View v){
+            final String r=com.ka.ksn.KsnInject.rebuildBridges();
+            Toast.makeText(KsnSettingsActivity.this, r, Toast.LENGTH_LONG).show();
+            refreshBridgeRow();
+        }});
+        // 1s 轮 询 状 态 行 (onPause 停)
+        bridgePoll=new android.os.Handler(android.os.Looper.getMainLooper());
+        bridgePollR=new Runnable(){ @Override public void run(){
+            refreshBridgeRow();
+            bridgePoll.postDelayed(this,1000);
+        }};
+        refreshBridgeRow();
+        bridgePoll.postDelayed(bridgePollR,1000);
+
+        // ---------- 模型 ----------
+        addSection("模型");
+        LinearLayout mcard=addCard();
+        addText(mcard,"API 基址 (填 到 /v1, 后 缀 自 动 拼)","endpoint");
+        addModeSpin(mcard);
+        addText(mcard,"API Key","apiKey");
+        addText(mcard,"文本 模型","model");
+        addSpin(mcard,"视觉 模型","visionSpin", VISOPTS, 0, "visionOpt");
+        addText(mcard,"自定义 视觉 模型 名","visionModel");
+        addSwitch(mcard,"支持 视觉 模型","vision");
+        // 数值 参 数 改 成 自 填 输 入 框 (滑 块 划 不 到 刁 钻 值); 只 maxBatch 留 滑 块
+        addText(mcard,"上下文 容量 (token, 自 填)","contextWindow");
+        addText(mcard,"单次 最大 输出 Token (自 填)","maxTokens");
+        sbBatch=addSeek(mcard,"maxBatch","maxBatch",1,100,1f,"批");
+        // 模型 工具 (读 当前 endpoint/key/model 实时 探测, 不 写 新 凭据)
+        addButton(mcard,"测试 模型 连接", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("连接", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testConnection(KsnSettingsActivity.this); } }); } });
+        addButton(mcard,"获取 模型 列表 → 选 一 个", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("模型列表", new ProbeTask(){ @Override public String run(){ return KsnAgnes.listModels(KsnSettingsActivity.this); } }, true, false); } });
+        addButton(mcard,"获取 该 模型 支持 的 思考 档位", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("思考档位", new ProbeTask(){ @Override public String run(){ return KsnAgnes.probeThinking(KsnSettingsActivity.this); } }, false, true); } });
+        addButton(mcard,"测试 视觉 分析 (人脸照 / 内置 图)", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("视觉", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testVision(KsnSettingsActivity.this, visionTestB64()); } }); } });
+        addSection("自动答题");
+        LinearLayout acard=addCard();
+        addSwitch(acard,"考试","autoExam");
+        addSwitch(acard,"作业","autoWork");
+        addSwitch(acard,"随堂 练习","autoQuiz");
+        addSwitch(acard,"自动 交卷","autoSubmit");
+        addSwitch(acard,"串联 作业 (一 套 交 完 自 动 回 列 表 开 下 一 套 未 做 的)","chainWork");
+        addSwitch(acard,"切屏 脱敏 (贴屏 不 上报)","focusPin");
+        addSwitch(acard,"识别 元素 自动 答题","elementAutoAnswer");
+        addSwitch(acard,"AI 复查 (交卷 前 再 验 一 遍)","aiRecheck");
+        addSwitch(acard,"深度 思考 (关=更 快)","deepThink");
+        addSwitch(acard,"连贯 上下文 (开=连 贯 答; 关=每 题 独 立 不 存 上 下 文)","continuousCtx");
+        addSwitch(acard,"后台 自动 作答 并 提交 (学 习通 退 后 台 也 继 续 答+交)","bgAutoSubmit");
+        addSwitch(acard,"交 卷 完 成 后 自 动 后 退 (回 学 习通 列 表, 免 卡 死 退 不 出)","autoBack");
+        addSwitch(acard,"屏 幕 常 亮 挂 机 (KSN 答 题 时 不 熄 屏, 最 可 靠)","keepScreenOn");
+        addSwitch(acard,"熄 屏 保 活 (CPU 唤 起 锁, 尽 力 防 杀; VIVO 需 配 合 电池 白 名 单)","bgKeepAwake");
+        // 思考 档位 (reasoning): 内联 行, 拿 到 value view 好 实时 刷新 (探 到 档位 后 可 改)
+        LinearLayout rr=new LinearLayout(this); rr.setOrientation(LinearLayout.HORIZONTAL); rr.setGravity(Gravity.CENTER_VERTICAL); rr.setPadding(dp(15),dp(14),dp(15),dp(14));
+        TextView rt=new TextView(this); rt.setText("当 前 思考 档 位 (low/medium/high/max)"); rt.setTextColor(0xFF222222); rt.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        rr.addView(rt, new LinearLayout.LayoutParams(0,-2,1f));
+        reasoningView=new TextView(this); reasoningView.setTextColor(0xFF555555); reasoningView.setTextSize(TypedValue.COMPLEX_UNIT_SP,14);
+        reasoningView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE); reasoningView.setMaxLines(1);
+        reasoningView.setText(reasoningVal());
+        LinearLayout.LayoutParams rvp=new LinearLayout.LayoutParams(0,-2,1f); rvp.leftMargin=dp(10); rr.addView(reasoningView, rvp);
+        rr.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View x){ openTextDlg("当 前 思考 档 位 (可 手 输 low/medium/high/max)","reasoning",reasoningView); } });
+        rr.setFocusable(false); rr.setFocusableInTouchMode(false);
+        acard.addView(rr, lp(-1,-2,0));
+        acard.addView(divider());
+        addText(acard,"可 用 思考 档位 (逗号 分, 可 自 己 加 low/medium/high/max)","reasoningLevels");
+        addSpeedSpin(acard);
+        addSection("签到 (随地签)");
+        LinearLayout scard=addCard();
+        addSwitch(scard,"自动 签到 (进 签到 页/课程 后台 补 签)","autoSign");
+        addSwitch(scard,"定位 签到 走 KSN 锁 定 坐 标 (关=真 实 定 位, 不 注 入)","signUseLockLoc");
+        addSwitch(scard,"绕过 定位 校验 (异地 也 能 签)","signMock");
+        addSwitch(scard,"签 到 码 自 动 (后 台 获 取/捕 获 + 自 动 填 写)","signCodeAuto");
+        addSwitch(scard,"自 动 补 签 (过 期/缺 签 时 后 台 自 动 点 补 签)","signAutoMakeup");
+        addText(scard,"签到 位置 (锁定 坐标)","signLoc");
+        signCodeRow=new TextView(this); signCodeRow.setTextColor(0xFF444444); signCodeRow.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
+        signCodeRow.setText("签 到 码 (自 动 获 取/缓 存): "+com.ka.ksn.KsnSign.signCodeLine(this));
+        signCodeRow.setPadding(dp(15),dp(10),dp(15),dp(10)); signCodeRow.setBackgroundColor(0x00000000);
+        final TextView srow=signCodeRow;
+        signCodeRow.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
+            new AlertDialog.Builder(KsnSettingsActivity.this).setTitle("签 到 码 (自 动 获 取/缓 存)")
+              .setMessage(com.ka.ksn.KsnSign.signCodeLine(KsnSettingsActivity.this))
+              .setPositiveButton("复 制", new android.content.DialogInterface.OnClickListener(){ @Override public void onClick(android.content.DialogInterface d, int w){
+                String c=com.ka.ksn.KsnSign.loadSignCode(KsnSettingsActivity.this);
+                if(c.length()>0){ try{ android.content.ClipData cd=android.content.ClipData.newPlainText("ksn",c);
+                  android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE); cm.setPrimaryClip(cd);
+                  Toast.makeText(KsnSettingsActivity.this,"签 到 码 已 复 制 "+c,Toast.LENGTH_LONG).show(); }catch(Throwable t){} }
+              }}).setNegativeButton("关 闭",null).show();
+        }});
+        scard.addView(srow, lp(-1,-2,0));
+        addButton(scard,"重 取 签 到 码 (从 签 到 任 务 列 表 获 取)", new View.OnClickListener(){ @Override public void onClick(View v){
+            new Thread(new Runnable(){ @Override public void run(){
+                final String c=com.ka.ksn.KsnSign.fetchSignCodeFromList(KsnSettingsActivity.this);
+                runOnUiThread(new Runnable(){ @Override public void run(){
+                    signCodeRow.setText("签 到 码 (自 动 获 取/缓 存): "+com.ka.ksn.KsnSign.signCodeLine(KsnSettingsActivity.this));
+                    Toast.makeText(KsnSettingsActivity.this, c.length()>0?("已 获 取 签 到 码 "+c+" · 签 到 页 会 自 动 填"):"列 表 里 没 扫 到 签 到 码 · 打 开 课 程 签 到 后 台 可 自 动 捕 获",Toast.LENGTH_LONG).show();
+                }});
+            }}).start();
+        }});
+        addSwitch(scard,"人脸 签到 (上传 人脸)","faceSign");
+        addSwitch(scard,"手势 签到 (记住 图案 自动 画)","signGesture");
+        addButton(scard,"画 手 势 (九 点 画 一 遍, 以 后 自 动 代 画)", new View.OnClickListener(){ @Override public void onClick(View v){ openGestureLearn(); } });
+        faceCount=new TextView(this); faceCount.setTextColor(0xFF444444); faceCount.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
+        faceCount.setText("已 存 人脸 照: "+com.ka.ksn.KsnFace.count(this));
+        faceCount.setPadding(dp(15),dp(10),dp(15),dp(10)); faceCount.setBackgroundColor(0x00000000);
+        scard.addView(faceCount, lp(-1,-2,0));
+        addButton(scard,"地图 选 坐标 (点 地图 锁定)", new View.OnClickListener(){ @Override public void onClick(View v){ openLoc(); } });
+        addButton(scard,"拍/选 人脸 照 · 自动 存 进 应用", new View.OnClickListener(){ @Override public void onClick(View v){ pickFace(); } });
+        addButton(scard,"选 哪 张 人脸 照 当 签到 候选 (多 候选)", new View.OnClickListener(){ @Override public void onClick(View v){ pickFaceDefault(); } });
+        addButton(scard,"立即 签到", new View.OnClickListener(){ @Override public void onClick(View v){ doSignAll(); } });
+        addButton(scard,"校验 签到码", new View.OnClickListener(){ @Override public void onClick(View v){ doCheckCode(); } });
+
+        // 自 动 重 登 (被 顶 号 后 自 动 填 账 号/密 码 点 登 录)
+        addSection("自 动 重 登 (被 顶 后 自 动 回 来)");
+        LinearLayout relcard=addCard();
+        addSwitch(relcard,"被 踢 后 自 动 重 新 登 录","autoRelogin");
+        addText(relcard,"登 录 账 号 (手 机/学 号)","loginAccount");
+        addText(relcard,"登 录 密 码","loginPassword");
+        addSwitch(relcard,"同 时 保 留 当 前 登 录/配 置 不 清 (更 新 也 不 清)","keepSession");
+
+        // 后 台 保 护 (超 强 后 台 自 动 化: 电 池 不 优 化 + 自 启 / 后 台 活 动)
+        addSection("后 台 保 护 (电 池/自 启)");
+        LinearLayout bgcard=addCard();
+        addButton(bgcard,"后 台 增 强 (忽 略 电 池 优 化 + 打 开 电 池/自 启 设 置)", new View.OnClickListener(){ @Override public void onClick(View v){ enhanceBackground(); } });
+
+        // 保存
+        TextView save=new TextView(this); save.setText("保 存 配 置"); save.setTextColor(Color.WHITE);
+        save.setTextSize(TypedValue.COMPLEX_UNIT_SP,16); save.setTypeface(Typeface.DEFAULT_BOLD); save.setGravity(Gravity.CENTER);
+        save.setBackgroundColor(0xFF1F4E8A); save.setPadding(0,dp(15),0,dp(15));
+        LinearLayout.LayoutParams sp=lp(-1,-2,0); sp.topMargin=dp(8);
+        save.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ saveCfg(); } });
+        save.setFocusable(false); save.setFocusableInTouchMode(false);
+        list.addView(save, sp);
+
+        setContentView(root);
+        // 边 缘 到 边 缘: 按 系 统 底 inset 给 根 加 底 内 边 距 (导 航 条 透 明 后 按 钮 不 被 挡), 浅 蓝 直 通 屏 底
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener(){
+            @Override public android.view.WindowInsets onApplyWindowInsets(View v, android.view.WindowInsets in){
+                int nav=in.getSystemWindowInsetBottom();
+                int top=in.getSystemWindowInsetTop();
+                v.setPadding(v.getPaddingLeft(), top, v.getPaddingRight(), nav);
+                return in;
+            }
+        });
+        bindAll();
+        // 初 始 焦 点 钉 在 ScrollView 本 身 + 挡 住 子 控 件(Spinner/EditText/SeekBar/Switch)
+        // 在 窗 口 attach 时 抢 焦 点 → 不 然 系 统 会 把 滚 动 滚 到 聚 焦 子 控 件 上, 焦 点 再 回 来 就 回 滚, 表 现 成
+        // "停 在 一 个 界 面 后 自 己 上 下 滑". 手 动 点 某 一 行 时 那 一 行 才 获 焦 点(需 要 的 行 为), 不 点 就 不 滚.
+        root.setDescendantFocusability(LinearLayout.FOCUS_BEFORE_DESCENDANTS);
+        sv.setFocusable(true);
+        sv.setFocusableInTouchMode(true);
+        sv.requestFocus();
+        // 布 局 稳 定 后 再 钉 一 次, 防 首 帧 子 控 件 已 抢 走 焦 点
+        sv.post(new Runnable(){ @Override public void run(){
+            sv.requestFocus();
+            for(int i=0;i<sv.getChildCount();i++){ View c=sv.getChildAt(i); if(c instanceof ViewGroup){
+                ((ViewGroup)c).setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS); } }
+        }});
+    }
+
+    // ===== 浅 色 系 统 条 (状 态/导 航) → 不 留 底 部 黑 条 =====
+    // 手 势 导 航 条 默 认 黑, 单 设 浅 色 常 被 系 统 涂 回 黑. 用 边 缘 到 边 缘: 导 航 条 透 明 + 浅 蓝 内 容 画 到 它 底 下,
+    // 再 按 系 统 底 inset 给 根 容 器 加 底 部 内 边 距 (按 钮 不 被 挡), 浅 蓝 直 通 屏 底, 黑 条 消 失.
+    private void applyLightSystemBars(){
+        try{
+            getWindow().setStatusBarColor(0xFFEAF3FA);
+            getWindow().setNavigationBarColor(android.graphics.Color.TRANSPARENT);
+            int vis=android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                   |android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                   |android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            if(android.os.Build.VERSION.SDK_INT>=29){
+                vis|=android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                getWindow().getAttributes().layoutInDisplayCutoutMode=android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            }
+            getWindow().getDecorView().setSystemUiVisibility(vis);
+            if(android.os.Build.VERSION.SDK_INT>=30){
+                getWindow().setDecorFitsSystemWindows(false);
+                getWindow().setNavigationBarContrastEnforced(false);
+            }
+        }catch(Throwable t){}
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus){ applyLightSystemBars(); }
+    }
+
+    // ===== 卡片 / 行 构建 =====
+    private void addHero(){
+        LinearLayout h=new LinearLayout(this); h.setOrientation(LinearLayout.VERTICAL);
+        h.setPadding(dp(18),dp(16),dp(18),dp(16));
+        View glass=com.ka.ksn.KsnAttach.glassCard(this, dp(20), true);
+        View top;
+        if(glass!=null){ ((android.view.ViewGroup)glass).addView(h, new android.widget.FrameLayout.LayoutParams(-1, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)); top=glass; }
+        else{ top=h; }
+        LinearLayout.LayoutParams hp=lp(-1,-2,0); hp.topMargin=dp(6); hp.bottomMargin=dp(10);
+        list.addView(top, hp);
+        TextView k=new TextView(this); k.setText("KSN · 智能 答题 引擎"); k.setTextColor(0xFF0E1F38);
+        k.setTextSize(TypedValue.COMPLEX_UNIT_SP,18); k.setTypeface(Typeface.DEFAULT_BOLD);
+        h.addView(k);
+        TextView sub=new TextView(this); sub.setText("模型 "+cfg.model+"  ·  "+(cfg.vision?"支持 视觉":"纯 文本"));
+        sub.setTextColor(0xFF3A557E); sub.setTextSize(TypedValue.COMPLEX_UNIT_SP,12); sub.setPadding(0,dp(4),0,0);
+        h.addView(sub);
+        heroStatus=new TextView(this); heroStatus.setText("连接 未 测 · 点 下 方 「测试 模型 连接」");
+        heroStatus.setTextColor(0xFF5A7396); heroStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP,12); heroStatus.setPadding(0,dp(6),0,0);
+        h.addView(heroStatus);
+        // 两 个 快 捷 测 试 chip (浅 玻 璃 药 丸, 深 色 字)
+        LinearLayout chips=new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL); chips.setPadding(0,dp(10),0,0);
+        h.addView(chips);
+        TextView c1=chip("⚡ 测 连 接");
+        c1.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("连接", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testConnection(KsnSettingsActivity.this); } }); } });
+        chips.addView(c1, lp(-2,-2,0));
+        TextView c2=chip("👁 测 视 觉");
+        LinearLayout.LayoutParams c2p=lp(-2,-2,0); c2p.leftMargin=dp(6);
+        c2.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("视觉", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testVision(KsnSettingsActivity.this, visionTestB64()); } }); } });
+        chips.addView(c2, c2p);
+        TextView c3=chip("▶ 测 弹 窗");
+        LinearLayout.LayoutParams c3p=lp(-2,-2,0); c3p.leftMargin=dp(6);
+        c3.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ com.ka.ksn.KsnUpdater.showTest(KsnSettingsActivity.this); } });
+        chips.addView(c3, c3p);
+        TextView c4=chip("⟳ 检 测 更 新");
+        LinearLayout.LayoutParams c4p=lp(-2,-2,0); c4p.leftMargin=dp(6);
+        c4.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ com.ka.ksn.KsnUpdater.checkReport(KsnSettingsActivity.this); Toast.makeText(KsnSettingsActivity.this,"检 测 中 · 拉 我 的 GitHub release (国 内 镜 像/直 连), 结 果 稍 后 弹 出",Toast.LENGTH_SHORT).show(); } });
+        chips.addView(c4, c4p);
+    }
+    private TextView chip(String t){
+        TextView c=new TextView(this); c.setText(t); c.setTextColor(0xFF0E1F38);
+        c.setTextSize(TypedValue.COMPLEX_UNIT_SP,11); c.setTypeface(Typeface.DEFAULT_BOLD);
+        c.setPadding(dp(9),dp(6),dp(9),dp(6));
+        android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0x66FFFFFF); bg.setStroke(dp(1),0x55FFFFFF); bg.setCornerRadius(dp(20)); c.setBackground(bg);
+        return c;
+    }
+    private void addSection(String t){
+        TextView s=new TextView(this); s.setText(t); s.setTextColor(0xFF1F4E8A);
+        s.setTextSize(TypedValue.COMPLEX_UNIT_SP,13); s.setPadding(dp(6),dp(10),dp(4),dp(5));
+        s.setTypeface(Typeface.DEFAULT_BOLD);
+        list.addView(s, lp(-1,-2,0));
+    }
+    private LinearLayout addCard(){
+        LinearLayout c=new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
+        View glass=com.ka.ksn.KsnAttach.glassCard(this, dp(16), false);
+        if(glass!=null){
+            ((android.view.ViewGroup)glass).addView(c, new android.widget.FrameLayout.LayoutParams(-1, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        View top=(glass!=null)?glass:c;
+        LinearLayout.LayoutParams cp=lp(-1,-2,0); cp.topMargin=dp(6); cp.bottomMargin=dp(10);
+        list.addView(top, cp);
+        return c;
+    }
+    private void setRadius(View v, int r){
+        try{ android.graphics.drawable.GradientDrawable gd=new android.graphics.drawable.GradientDrawable(); gd.setColor(0xFFFFFFFF); gd.setCornerRadius(r); v.setBackground(gd); }catch(Throwable t){}
+    }
+    private void addText(LinearLayout card, String label, final String key){
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(14),dp(15),dp(14));
+        TextView t=new TextView(this); t.setText(label); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        t.setMaxLines(2);
+        row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
+        final TextView v=new TextView(this); v.setTextColor(0xFF555555); v.setTextSize(TypedValue.COMPLEX_UNIT_SP,14);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE); v.setMaxLines(1);
+        v.setText(valueViewFor(key));
+        LinearLayout.LayoutParams vp=new LinearLayout.LayoutParams(0,-2,1f); vp.leftMargin=dp(10);
+        row.addView(v, vp);
+        row.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View x){ openTextDlg(label, key, v); } });
+        row.setFocusable(false); row.setFocusableInTouchMode(false);
+        card.addView(row, lp(-1,-2,0));
+        card.addView(divider());
+    }
+    private void addModeSpin(LinearLayout card){
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(10),dp(15),dp(10));
+        TextView t=new TextView(this); t.setText("接 入 模 式"); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
+        final String[] labels={"Chat Completions (OpenAI 标 准)","AI Responses"};
+        final String[] vals={"chat","responses"};
+        final Spinner sp=new Spinner(this); sp.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels));
+        LinearLayout.LayoutParams spLp=new LinearLayout.LayoutParams(0,dp(44),1f); spLp.leftMargin=dp(10);
+        row.addView(sp, spLp);
+        sp.setSelection((cfg.mode!=null&&cfg.mode.equals("responses"))?1:0);
+        sp.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id){
+                setText("mode", vals[pos]); saveCfgSilent(); }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p){}
+        });
+        row.setFocusable(false); row.setFocusableInTouchMode(false);
+        card.addView(row, lp(-1,-2,0));
+        card.addView(divider());
+    }
+    private void addSwitch(LinearLayout card, String label, final String key){
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(12),dp(15),dp(12));
+        TextView t=new TextView(this); t.setText(label); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
+        final Switch sw=new Switch(this); sw.setFocusable(false); sw.setFocusableInTouchMode(false);
+        sw.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener(){
+            @Override public void onCheckedChanged(android.widget.CompoundButton b, boolean c){ setBool(key, c); } });
+        row.addView(sw, lp(-2,-2,0));
+        card.addView(row, lp(-1,-2,0));
+        card.addView(divider());
+        sw.setChecked(boolVal(key));
+    }
+    private void addSpin(LinearLayout card, String label, final String key, final String[] items, int def, final String optKey){
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(10),dp(15),dp(10));
+        TextView t=new TextView(this); t.setText(label); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
+        final Spinner sp=new Spinner(this); sp.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, items));
+        LinearLayout.LayoutParams spLp=new LinearLayout.LayoutParams(0,dp(44),1f); spLp.leftMargin=dp(10);
+        row.addView(sp, spLp);
+        sp.setSelection(selIdx(items, optKey, def));
+        sp.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id){
+                setVisionOpt(pos);
+                try{ JSONObject o=new JSONObject(KsnConfig.load(KsnSettingsActivity.this)); o.put("visionOpt",""+pos); KsnConfig.save(KsnSettingsActivity.this,o.toString()); }catch(Throwable t){}
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p){}
+        });
+        card.addView(row, lp(-1,-2,0));
+        card.addView(divider());
+    }
+    // 答 题 速 度 档: slow≈5s/题(防 感 知 慢 答) | normal≈2s/题 | fast≈1s/题(最 小 间 隔+DOM 轮 询)
+    private void addSpeedSpin(LinearLayout card){
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(10),dp(15),dp(10));
+        TextView t=new TextView(this); t.setText("答 题 速 度"); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
+        final String[] OPTS={"慢 (≈5 秒/题) · 防 感 知","中 (≈2 秒/题)","快 (≈1 秒/题) · 最 快"};
+        final String[] VALS={"slow","normal","fast"};
+        final Spinner sp=new Spinner(this); sp.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, OPTS));
+        LinearLayout.LayoutParams spLp=new LinearLayout.LayoutParams(0,dp(44),1f); spLp.leftMargin=dp(10);
+        row.addView(sp, spLp);
+        int sel=1; String cur=(cfg!=null&&cfg.answerSpeed!=null)?cfg.answerSpeed:"normal";
+        for(int i=0;i<VALS.length;i++) if(VALS[i].equals(cur)) sel=i;
+        sp.setSelection(sel);
+        sp.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> p, View v, int pos, long id){
+                cfg.answerSpeed=VALS[pos]; saveCfgSilent();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> p){}
+        });
+        card.addView(row, lp(-1,-2,0));
+        card.addView(divider());
+    }
+    private int selIdx(String[] items, String key, int def){
+        try{ String o=KsnConfig.load(this); JSONObject j=new JSONObject(o);
+          String s=j.optString("visionOpt", "0"); return s.equals("1")?1:0; }catch(Throwable t){ return def; }
+    }
+    private SeekBar addSeek(LinearLayout card, String label, final String key, int min, int max, float step, String unit){
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(16),dp(10),dp(16),dp(14));
+        LinearLayout top=new LinearLayout(this); top.setOrientation(LinearLayout.HORIZONTAL); top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t=new TextView(this); t.setText(label); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        top.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
+        final TextView val=new TextView(this); val.setTextColor(Color.WHITE); val.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
+        val.setTypeface(Typeface.DEFAULT_BOLD); val.setPadding(dp(9),dp(3),dp(9),dp(3));
+        android.graphics.drawable.GradientDrawable pill=new android.graphics.drawable.GradientDrawable();
+        pill.setColor(0xFF1F4E8A); pill.setCornerRadius(dp(20)); val.setBackground(pill);
+        top.addView(val, lp(-2,-2,0));
+        row.addView(top, lp(-1,-2,0));
+        SeekBar sb=new SeekBar(this); sb.setMax((int)((max-min)/step));
+        sb.setFocusable(false); sb.setFocusableInTouchMode(false);
+        int cur=curSeek(key, min, step);
+        sb.setProgress(Math.max(0,(int)((cur-min)/step)));
+        sb.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
+            @Override public void onProgressChanged(SeekBar b, int p, boolean u){
+                int valR=(int)(min + p*step);
+                setSeek(key, valR);
+                if(key.equals("temperature")) val.setText(String.format(java.util.Locale.US,"%.1f", valR/10f));
+                else if(key.equals("contextWindow")) val.setText((valR/1024)+"K");
+                else val.setText(String.valueOf(valR)+ (unit.length()>0?" "+unit:""));
+            }
+            @Override public void onStartTrackingTouch(SeekBar b){}
+            @Override public void onStopTrackingTouch(SeekBar b){}
+        });
+        row.addView(sb, lp(-1,-2,0));
+        card.addView(row, lp(-1,-2,0));
+        card.addView(divider());
+        int iv=curSeek(key, min, step);
+        val.setText(key.equals("temperature")?String.format(java.util.Locale.US,"%.1f",iv/10f):(key.equals("contextWindow")?(iv/1024)+"K":String.valueOf(iv)));
+        return sb;
+    }
+    private int curSeek(String key, int min, float step){
+        switch(key){ case "contextWindow":return cfg.contextWindow; case "maxTokens":return cfg.maxTokens;
+          case "temperature":return (int)(cfg.temperature*10); case "maxBatch":return cfg.maxBatch; default:return 0; }
+    }
+    private void setSeek(String key, int v){
+        switch(key){ case "contextWindow":cfg.contextWindow=v;break; case "maxTokens":cfg.maxTokens=v;break;
+          case "temperature":cfg.temperature=v/10f;break; case "maxBatch":cfg.maxBatch=v;break; }
+    }
+    private View divider(){ View d=new View(this); d.setBackgroundColor(0xFFF0F1F3); LinearLayout.LayoutParams p=lp(-1,1,0); p.leftMargin=dp(15); d.setLayoutParams(p); return d; }
+    private void addButton(LinearLayout card, String label, final View.OnClickListener l){
+        TextView b=new TextView(this); b.setText("· "+label); b.setTextColor(0xFF1F4E8A);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP,14); b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setPadding(dp(15),dp(12),dp(15),dp(12)); b.setOnClickListener(l);
+        card.addView(b, lp(-1,-2,0));
+    }
+
+    private void bindAll(){
+        setText("endpoint", cfg.api); setText("apiKey", cfg.key); setText("model", cfg.model);
+        // 视觉 模型 下拉 选择
+        try{
+            String o=KsnConfig.load(this); JSONObject j=new JSONObject(o); String vo=j.optString("visionOpt","0");
+            // 选 中 的 项 由 Spinner 自 选; 这 里 只 记 到 cfg (via setVisionOpt)
+        }catch(Throwable t){}
+    }
+    private void setVisionOpt(int idx){
+        cfg.visionModel = (idx==1)? cfg.visionModel : "";   // 0=跟 文本 一 致 → 空 (= 走 文本 模型)
+    }
+    private void openLoc(){ try{ startActivity(new android.content.Intent(this, com.ka.ksn.KsnLocPicker.class)); }catch(Throwable t){ Toast.makeText(this,"打开 选点 失败 "+t,Toast.LENGTH_LONG).show(); } }
+
+    // 手 势 学 习: 九 宫 格 按 顺 序 点 (像 锁 屏 图 案, 例 如 Z: ①→③→⑦→⑨) → 记 下 点 序 列 → 存 ksn_user.json.gesture
+    //  之 后 学 习通 手 势 签 到 页 出 现 图 案 区, KSN 4 秒 内 自 动 按 记 住 的 顺 序 代 画 完 提 交 (app.js ksnReplayGesture)
+    private void openGestureLearn(){
+        try{
+            final int size=Math.round(dp(280));
+            final int[] seq=new int[9]; final int[] nseq=new int[1];
+            final boolean[] hit=new boolean[9];
+            final android.graphics.Paint dotP=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            dotP.setColor(0xFF334455); dotP.setStyle(android.graphics.Paint.Style.STROKE); dotP.setStrokeWidth(dp(3));
+            final android.graphics.Paint dotSelP=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            dotSelP.setColor(0xFF1F4E8A); dotSelP.setStyle(android.graphics.Paint.Style.FILL);
+            final android.graphics.Paint lineP=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            lineP.setColor(0xFF1F4E8A); lineP.setStyle(android.graphics.Paint.Style.STROKE); lineP.setStrokeWidth(dp(4));
+            final android.graphics.Paint numP=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            numP.setColor(0xFFFFFFFF); numP.setTextSize(dp(11)); numP.setTextAlign(android.graphics.Paint.Align.CENTER);
+            View pad=new View(this){
+                @Override protected void onDraw(Canvas cv){
+                    super.onDraw(cv);
+                    int w=getWidth(), h=getHeight();
+                    int padIn=dp(30); int step=(Math.min(w,h)-2*padIn)/2;
+                    int ox=(w-step*2)/2, oy=(h-step*2)/2;
+                    float R=dp(20);
+                    for(int i=0;i<9;i++){
+                        int cx=ox+(i%3)*step, cy=oy+(i/3)*step;
+                        if(hit[i]){ cv.drawCircle(cx,cy,R,dotSelP);
+                            String ord=""; for(int k=0;k<nseq[0];k++) if(seq[k]==i){ ord=""+(k+1); break; }
+                            cv.drawText(ord, cx, cy+dp(4), numP);
+                        } else { cv.drawCircle(cx,cy,R*0.55f,dotP); }
+                    }
+                    for(int k=1;k<nseq[0];k++){
+                        int a=seq[k-1], b=seq[k];
+                        cv.drawLine(ox+(a%3)*step, oy+(a/3)*step, ox+(b%3)*step, oy+(b/3)*step, lineP);
+                    }
+                }
+                @Override public boolean onTouchEvent(android.view.MotionEvent ev){
+                    if(ev.getAction()!=android.view.MotionEvent.ACTION_DOWN) return true;
+                    int w=getWidth(), h=getHeight();
+                    int padIn=dp(30); int step=(Math.min(w,h)-2*padIn)/2;
+                    int ox=(w-step*2)/2, oy=(h-step*2)/2;
+                    int c=(int)Math.round((ev.getX()-ox)/step), r=(int)Math.round((ev.getY()-oy)/step);
+                    if(c<0||c>2||r<0||r>2) return true;
+                    int idx=r*3+c;
+                    if(!hit[idx] && nseq[0]<seq.length){ seq[nseq[0]++]=idx; hit[idx]=true; invalidate(); }
+                    return true;
+                }
+            };
+            LinearLayout wrap=new LinearLayout(this); wrap.setOrientation(LinearLayout.VERTICAL);
+            wrap.setPadding(dp(16),dp(10),dp(16),dp(4));
+            TextView tip=new TextView(this);
+            tip.setText("按 顺 序 点 九 宫 格 (可 用 点 可 跳 点, 跳 过 就 别 点): 例 Z = ①③⑦⑨ · 点 错 了 点 「清 空」");
+            tip.setTextColor(0xFF5A7396); tip.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
+            wrap.addView(tip, lp(-1,-2,0));
+            wrap.addView(pad, lp(-1,size,0));
+            AlertDialog.Builder bld=new AlertDialog.Builder(this).setTitle("手 势 学 习 (点 一 遍 就 记 住)")
+              .setView(wrap)
+              .setNegativeButton("清 空", null)
+              .setPositiveButton("保 存 并 启 用", null);
+            AlertDialog dlg=bld.create();
+            dlg.show();
+            // 按 钮 必 须 show 后 再 绑 (setView 弹 窗 按 钮 默 认 文 字/可 点)
+            dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
+                for(int i=0;i<9;i++) hit[i]=false; nseq[0]=0; pad.invalidate();
+            }});
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
+                try{
+                    if(nseq[0]<2){ Toast.makeText(KsnSettingsActivity.this,"先 点 出 至 少 2 个 点 (例 如 ①→③→⑦→⑨)",Toast.LENGTH_LONG).show(); return; }
+                    // 点 序 列 → 归 一 化 点 云 (点 位 在 100/500/900, 段 间 插 值 12 点/段, 与 签 到 页 回 放 同 格 式 {t,p})
+                    JSONArray pa=new JSONArray();
+                    double[] gx={100,500,900};
+                    for(int k=0;k<nseq[0];k++){
+                        double x0=gx[seq[k]%3], y0=gx[seq[k]/3];
+                        if(k==0){ JSONArray p=new JSONArray(); p.put((int)x0); p.put((int)y0); pa.put(p); }
+                        double x1=(k>0)?gx[seq[k-1]%3]:x0, y1=(k>0)?gx[seq[k-1]/3]:y0;
+                        int SEG=12;
+                        for(int s=1;s<=SEG;s++){
+                            JSONArray p=new JSONArray();
+                            p.put(Math.round(x1+(x0-x1)*s/SEG));
+                            p.put(Math.round(y1+(y0-y1)*s/SEG));
+                            pa.put(p);
+                        }
+                    }
+                    JSONObject gj=new JSONObject();
+                    gj.put("t", 600);
+                    gj.put("p", pa);
+                    JSONObject o=new JSONObject(KsnConfig.load(KsnSettingsActivity.this));
+                    o.put("gesture", gj.toString()); o.put("signGesture", true);
+                    KsnConfig.save(KsnSettingsActivity.this, o.toString());
+                    dlg.dismiss();
+                    StringBuilder sb=new StringBuilder("顺 序 ");
+                    for(int k=0;k<nseq[0];k++) sb.append(seq[k]+1).append("→");
+                    Toast.makeText(KsnSettingsActivity.this,"手 势 已 记 住 "+sb+" · 每 次 手 势 签 到 自 动 代 画 完 提 交",Toast.LENGTH_LONG).show();
+                }catch(Throwable t2){ Toast.makeText(KsnSettingsActivity.this,"学 习 失 败 "+t2,Toast.LENGTH_LONG).show(); }
+            }});
+        }catch(Throwable t){ Toast.makeText(this,"打 开 九 宫 格 失 败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    // 后 台 增 强 (超 强 后 台 自 动 化): 忽 略 电 池 优 化 + 打 开 应 用 详 情 指 导 自 启/后 台 活 动.
+    //  KSN 常 驻 监 测 服 务 + 后 台 自 动 作 答 并 提 交 依 赖 进 程 不 被 系 统 杀.
+    private void enhanceBackground(){
+        try{
+            android.content.Context app=getApplicationContext();
+            boolean askedBattery=false;
+            if(android.os.Build.VERSION.SDK_INT>=23){
+                android.os.PowerManager pm=(android.os.PowerManager)getSystemService(android.content.Context.POWER_SERVICE);
+                if(!pm.isIgnoringBatteryOptimizations(app.getPackageName())){
+                    try{
+                        android.content.Intent i=new android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                        i.setData(android.net.Uri.parse("package:"+app.getPackageName()));
+                        startActivity(i); askedBattery=true;
+                    }catch(Throwable t){}
+                }
+            }
+            // 打 开 应 用 详 情 (自 启/后 台 活 动 在 这 里)
+            try{
+                android.content.Intent d=new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                d.setData(android.net.Uri.parse("package:"+app.getPackageName()));
+                d.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(d);
+            }catch(Throwable t){}
+            String tip="在 弹 窗 里 勾 「不 限 制/忽 略 电 池 优 化」 · 应 用 详 情 里 开 自 启 动 + 后 台 活 动";
+            if(!askedBattery) tip="电 池 优 化 已 放 行 · 应 用 详 情 里 再 开 自 启 动 + 后 台 活 动";
+            Toast.makeText(this,tip,Toast.LENGTH_LONG).show();
+        }catch(Throwable t){ Toast.makeText(this,"后 台 增 强 失 败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void pickFace(){
+        new AlertDialog.Builder(this).setTitle("人脸 照 来源").setItems(new String[]{"拍 照","从 相册 选"}, new android.content.DialogInterface.OnClickListener(){
+            @Override public void onClick(android.content.DialogInterface d, int w){ if(w==0) takePhoto(); else pickGallery(); }
+        }).show();
+    }
+    private void pickGallery(){
+        try{
+            android.content.Intent i=new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT); i.setType("image/*");
+            i=android.content.Intent.createChooser(i,"选 一 张 人脸 照");
+            startActivityForResult(i, REQ_FACE);
+        }catch(Throwable t){ Toast.makeText(this,"选 图 失败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void takePhoto(){
+        try{
+            camFile=new java.io.File(getCacheDir(),"ksn_face_cam.jpg");
+            if(camFile.exists()) camFile.delete();
+            android.content.Intent i=new android.content.Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+            i.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, camUri(camFile));
+            startActivityForResult(i, REQ_CAM);
+        }catch(Throwable t){ Toast.makeText(this,"打开 相机 失败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    /** 复用 学习通 自带 的 FileProvider (authority com.chaoxing.mobile.appFileProvider, paths 含 root-path), 反射 调 androidx FileProvider. */
+    private android.net.Uri camUri(java.io.File f){
+        try{
+            Class<?> c=Class.forName("androidx.core.content.FileProvider");
+            java.lang.reflect.Method m=c.getMethod("getUriForFile", android.content.Context.class, String.class, java.io.File.class);
+            return (android.net.Uri) m.invoke(null, this, "com.chaoxing.mobile.appFileProvider", f);
+        }catch(Throwable t){ return android.net.Uri.fromFile(f); }
+    }
+    @Override protected void onActivityResult(int r,int c,android.content.Intent d){
+        super.onActivityResult(r,c,d);
+        if(r==REQ_FACE && c==RESULT_OK && d!=null && d.getData()!=null){
+            try{ byte[] buf=readUri(d.getData()); int n=KsnFace.add(this, android.util.Base64.encodeToString(buf, android.util.Base64.NO_WRAP));
+              if(faceCount!=null) faceCount.setText("已 存 人脸 照: "+n+" (签到 自动 用 最 新 一 张)");
+              Toast.makeText(this,"人脸 照 已 自动 存 进 应用 · 共 "+n+" 张 · 重启 也 在",Toast.LENGTH_LONG).show();
+            }catch(Throwable t){ Toast.makeText(this,"读 图 失败 "+t,Toast.LENGTH_LONG).show(); }
+        }
+        else if(r==REQ_CAM && c==RESULT_OK && camFile!=null && camFile.exists()){
+            try{ byte[] buf=readFile(camFile); int n=KsnFace.add(this, android.util.Base64.encodeToString(buf, android.util.Base64.NO_WRAP));
+              if(faceCount!=null) faceCount.setText("已 存 人脸 照: "+n+" (签到 自动 用 最 新 一 张)");
+              camFile.delete();
+              Toast.makeText(this,"拍 照 已 存 进 应用 · 共 "+n+" 张 · 重启 也 在",Toast.LENGTH_LONG).show();
+            }catch(Throwable t){ Toast.makeText(this,"读 照 片 失败 "+t,Toast.LENGTH_LONG).show(); }
+        }
+    }
+    private byte[] readFile(java.io.File f) throws java.io.IOException{
+        java.io.InputStream is=new java.io.FileInputStream(f); java.io.ByteArrayOutputStream bo=new java.io.ByteArrayOutputStream();
+        byte[] ch=new byte[8192]; int r; while((r=is.read(ch))>0) bo.write(ch,0,r); is.close(); return bo.toByteArray();
+    }
+    private byte[] readUri(android.net.Uri u) throws java.io.IOException{
+        java.io.InputStream is=getContentResolver().openInputStream(u); java.io.ByteArrayOutputStream bo=new java.io.ByteArrayOutputStream();
+        byte[] ch=new byte[8192]; int r; while((r=is.read(ch))>0) bo.write(ch,0,r); is.close(); return bo.toByteArray();
+    }
+    private void doSignAll(){
+        try{ String raw=KsnConfig.load(this); JSONObject o=(raw!=null&&raw.length()>2)?new JSONObject(raw):new JSONObject();
+          o.put("signNow",1); KsnConfig.save(this,o.toString());
+          Toast.makeText(this,"立即签到 已 触发 · 学习通 前台 会 自动 补 签到",Toast.LENGTH_LONG).show();
+        }catch(Throwable t){ Toast.makeText(this,"触发 失败: "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void doCheckCode(){
+        final EditText in=new EditText(this); in.setHint("签到码 / sign code");
+        new AlertDialog.Builder(this).setTitle("校验签到码").setView(in)
+          .setPositiveButton("校验", new android.content.DialogInterface.OnClickListener(){
+            @Override public void onClick(android.content.DialogInterface d, int w){
+                final String code=in.getText().toString().trim();
+                new Thread(new Runnable(){ @Override public void run(){ final String r=KsnSign.checkSignCode(KsnSettingsActivity.this, code);
+                    runOnUiThread(new Runnable(){ @Override public void run(){ Toast.makeText(KsnSettingsActivity.this,"签到码: "+r,Toast.LENGTH_LONG).show(); }}); }}).start();
+            }}).show();
+    }
+
+    // ---- 模型 工具: 连接/模型列表/思考档位/视觉 测试 (后台 线程 跑, 结果 回 主 线程) ----
+    private interface ProbeTask { String run(); }
+    private void runProbe(final String label, final ProbeTask task){ runProbe(label, task, false, false); }
+    private void runProbe(final String label, final ProbeTask task, final boolean modelList, final boolean thinking){
+        Toast.makeText(this,"正在 "+label+"…",Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable(){ @Override public void run(){
+            final String res=task.run();
+            runOnUiThread(new Runnable(){ @Override public void run(){ onProbe(label,res,modelList,thinking); } });
+        }}).start();
+    }
+    private void onProbe(String label, String res, boolean modelList, boolean thinking){
+        if(modelList){ handleModels(res); return; }
+        if(thinking){ handleThinking(res); return; }
+        Toast.makeText(this,(res==null?"":res),Toast.LENGTH_LONG).show();
+        if(heroStatus!=null){
+            boolean ok=res!=null&&res.startsWith("OK");
+            if(label.equals("连接")) heroStatus.setText(ok?"连接 ✓ 通 · "+res.substring(res.indexOf("HTTP")>=0?res.indexOf("HTTP"):0):"连接 ✗ "+res);
+            else if(label.equals("视觉")) heroStatus.setText(ok?"视觉 ✓ 可 用 · "+res:"视觉 ✗ "+res);
+        }
+    }
+    /** 模型 列表 → 点 一 个 填入 文本 模型 (也可 自 填 视觉 模型). */
+    private void handleModels(String res){
+        if(res==null||res.startsWith("FAIL")||res.trim().length()==0){ Toast.makeText(this,"获取 模型 列表 失败: "+(res==null?"无响应":res),Toast.LENGTH_LONG).show(); return; }
+        final String[] ids=res.split("\\n|\\r");
+        String[] shown=new String[ids.length]; for(int i=0;i<ids.length;i++) shown[i]=ids[i].trim();
+        new AlertDialog.Builder(this).setTitle("可 选 模型 ("+ids.length+") · 点 一 个 填入 文本 模型").setItems(shown, new android.content.DialogInterface.OnClickListener(){
+            @Override public void onClick(android.content.DialogInterface d, int w){
+                String id=shown[w]; setText("model", id); saveCfgSilent();
+                Toast.makeText(KsnSettingsActivity.this,"已 填入 文本 模型: "+id+" · 保存 后 生效 · 视觉 模型 可 在 下 拉/自 填 里 改",Toast.LENGTH_LONG).show();
+            }}).show();
+    }
+    /** 思考 档位 探 到 的 可 用 档位 → 选 一 个: none=关 深度 思考, 其 他=开 深度 思考 + 该 档位. */
+    private void handleThinking(String res){
+        if(res==null||res.startsWith("FAIL")){ Toast.makeText(this,"探测 思考 档位 失败: "+(res==null?"无响应":res)+" · 可 手 动 在 「可 用 思考 档位」 里 加 none/low/medium/high/max",Toast.LENGTH_LONG).show(); return; }
+        String body=res.startsWith("OK:")?res.substring(3).trim():res.trim();
+        final String[] arr=body.split(",");
+        // 写 进 可 用 档位 列 表 (供 用 户 再 加)
+        cfg.reasoningLevels=body; saveCfgSilent();
+        String[] opts=new String[arr.length];
+        for(int i=0;i<arr.length;i++){ String lv=arr[i].trim(); opts[i]=lv.equals("none")?"关 (none · 最 快)":lv; }
+        new AlertDialog.Builder(this).setTitle("该 模型 可 用 的 思考 档位 · 选 一 个 当 前 用").setItems(opts, new android.content.DialogInterface.OnClickListener(){
+            @Override public void onClick(android.content.DialogInterface d, int w){
+                String lv=arr[w].trim();
+                if(lv.equals("none")){ cfg.reasoning="none"; cfg.deepThink=false; }
+                else{ cfg.reasoning=lv; cfg.deepThink=true; }
+                refreshReasoning(); saveCfgSilent();
+                Toast.makeText(KsnSettingsActivity.this,"当前 思考 档位 已 设: "+lv+(lv.equals("none")?"":" · 深度 思考 开"),Toast.LENGTH_LONG).show();
+            }}).show();
+    }
+    private String reasoningVal(){ String r=cfg.reasoning==null?"none":cfg.reasoning; return (r.length()==0?"none":r)+(cfg.deepThink?"":" · 深度 思考 关"); }
+    private void refreshReasoning(){ if(reasoningView!=null) reasoningView.setText(cfg.reasoning==null?"none":cfg.reasoning); }
+    /** 多 候选 人脸 照 → 选 哪 张 当 签到 默 认 (KsnFace 签到 时 用 它). */
+    private void pickFaceDefault(){
+        try{
+            java.util.ArrayList<java.io.File> all=KsnFace.list(this);
+            if(all.isEmpty()){ Toast.makeText(this,"还 没 有 人脸 照 · 先 点 上面 「拍/选 人脸 照」 存 进 来",Toast.LENGTH_LONG).show(); return; }
+            final int cur=KsnFace.getDefaultIndex(this);
+            String[] opts=new String[all.size()+1];
+            opts[0]="自动 · 用 最 新 一 张";
+            for(int i=0;i<all.size();i++) opts[i+1]="第 "+(i+1)+" 张 · "+all.get(i).getName().replace("face_","").replace(".jpg","")+(i==cur?" (当前)":(i==all.size()-1?" (最新)":""));
+            new AlertDialog.Builder(this).setTitle("选 哪 张 当 签到 人脸 候选").setItems(opts, new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){
+                    int idx=(w==0?-1:w-1); KsnFace.setDefaultIndex(KsnSettingsActivity.this, idx);
+                    if(faceCount!=null) faceCount.setText("签到 人脸 候选: "+(idx<0?"自动(最新)":"第 "+(idx+1)+" 张")+" · 共 "+all.size()+" 张");
+                    saveCfgSilent();
+                    Toast.makeText(KsnSettingsActivity.this,"已 设: "+(idx<0?"自动 用 最 新":"签到 用 第 "+(idx+1)+" 张 人脸 照"),Toast.LENGTH_LONG).show();
+                }}).show();
+        }catch(Throwable t){ Toast.makeText(this,"列 人脸 失败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+
+    /** 视觉 测试 图: 有 人脸 照 用 它; 没 则 用 内 置 彩 色 方 块 (assets/ksn_vision_test.png). */
+    private String visionTestB64(){
+        String f=KsnFace.getDefaultB64(this);
+        if(f!=null&&f.length()>0) return f;
+        try{ java.io.InputStream is=getAssets().open("ksn_vision_test.png"); java.io.ByteArrayOutputStream bo=new java.io.ByteArrayOutputStream();
+              byte[] ch=new byte[8192]; int r; while((r=is.read(ch))>0) bo.write(ch,0,r); is.close();
+              return android.util.Base64.encodeToString(bo.toByteArray(), android.util.Base64.NO_WRAP); }
+        catch(Throwable t){ return ""; }
+    }
+    private void openTextDlg(String label, final String key, final TextView valueView){
+        EditText e=new EditText(this); e.setText(textVal(key));
+        new AlertDialog.Builder(this).setTitle(label).setView(e)
+          .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener(){
+            @Override public void onClick(android.content.DialogInterface d, int w){
+                String nv=e.getText().toString().trim();
+                setText(key, nv.length()>0?nv:defaultOf(key));
+                valueView.setText(valueViewFor(key));
+                saveCfgSilent();
+            }}).show();
+    }
+
+    // ---- Cfg 字段 读写 ----
+    private String textVal(String k){ switch(k){
+        case "endpoint":return cfg.api; case "apiKey":return cfg.key; case "model":return cfg.model;
+        case "visionModel":return cfg.visionModel; case "reasoning":return cfg.reasoning==null?"none":cfg.reasoning;
+        case "loginAccount":return cfg.loginAccount; case "loginPassword":return cfg.loginPassword;
+        case "contextWindow":return String.valueOf(cfg.contextWindow);
+        case "maxTokens":return String.valueOf(cfg.maxTokens);
+        case "temperature":return String.valueOf(cfg.temperature);
+        case "reasoningLevels":return cfg.reasoningLevels==null?"none,low,medium,high,max":cfg.reasoningLevels;
+        case "mode":return cfg.mode==null?"chat":cfg.mode;
+        case "signLoc":return KsnSign.loadLocation(this);
+        default:return ""; } }
+    private void setText(String k, String v){ switch(k){
+        case "endpoint":cfg.api=v;break; case "apiKey":cfg.key=v;break; case "model":cfg.model=v;break;
+        case "visionModel":cfg.visionModel=v;break;
+        case "reasoning":cfg.reasoning=v; break;
+        case "contextWindow":cfg.contextWindow=parseInt(v,cfg.contextWindow);break;
+        case "maxTokens":cfg.maxTokens=parseInt(v,cfg.maxTokens);break;
+        case "temperature":cfg.temperature=parseFloat(v,cfg.temperature);break;
+        case "reasoningLevels":cfg.reasoningLevels=v.trim();break;
+        case "loginAccount":cfg.loginAccount=v;break; case "loginPassword":cfg.loginPassword=v;break;
+        case "mode":cfg.mode=v;break;
+        case "signLoc":{ String[] p=v.split(","); if(p.length>=2){ try{ KsnSign.saveLocation(this,Double.parseDouble(p[0].trim()),Double.parseDouble(p[1].trim()),p.length>2?p[2].trim():""); }catch(Throwable t){} } } break; } }
+    private String defaultOf(String k){ switch(k){
+        case "endpoint":return cfg.api; case "apiKey":return cfg.key; case "model":return cfg.model;
+        case "visionModel":return ""; case "reasoning":return "none";
+        case "temperature":return String.valueOf(cfg.temperature);
+        case "reasoningLevels":return "none,low,medium,high,max"; default:return ""; } }
+    private String valueViewFor(String k){ String c=textVal(k); return c.length()>0?c:"(默认)"; }
+    private boolean boolVal(String k){ switch(k){
+        case "vision":return cfg.vision; case "deepThink":return cfg.deepThink; case "elementAutoAnswer":return cfg.elementAutoAnswer;
+        case "autoExam":return cfg.autoExam; case "autoWork":return cfg.autoWork; case "autoQuiz":return cfg.autoQuiz;
+        case "autoSubmit":return cfg.autoSubmit; case "chainWork":return cfg.chainWork; case "focusPin":return cfg.focusPin;
+        case "autoSign":return cfg.autoSign; case "faceSign":return cfg.faceSign; case "signMock":return cfg.signMock;
+        case "signUseLockLoc":return cfg.signUseLockLoc; case "signCodeAuto":return cfg.signCodeAuto; case "signAutoMakeup":return cfg.signAutoMakeup;
+        case "signGesture":return cfg.signGesture; case "aiRecheck":return cfg.aiRecheck; case "continuousCtx":return "continuous".equals(cfg.contextMode); case "autoRelogin":return cfg.autoRelogin; case "keepSession":return cfg.keepSession; case "bgAutoSubmit":return cfg.bgAutoSubmit; case "autoBack":return cfg.autoBack; case "keepScreenOn":return cfg.keepScreenOn; case "bgKeepAwake":return cfg.bgKeepAwake; default:return false; } }
+    private void setBool(String k, boolean v){ switch(k){
+        case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break;
+        case "autoExam":cfg.autoExam=v;break; case "autoWork":cfg.autoWork=v;break; case "autoQuiz":cfg.autoQuiz=v;break;
+        case "autoSubmit":cfg.autoSubmit=v;break; case "chainWork":cfg.chainWork=v;break; case "focusPin":cfg.focusPin=v;break;
+        case "autoSign":cfg.autoSign=v;break; case "faceSign":cfg.faceSign=v;break; case "signMock":cfg.signMock=v;break;
+        case "signUseLockLoc":cfg.signUseLockLoc=v;break; case "signCodeAuto":cfg.signCodeAuto=v;break; case "signAutoMakeup":cfg.signAutoMakeup=v;break;
+        case "signGesture":cfg.signGesture=v;break; case "aiRecheck":cfg.aiRecheck=v;break;
+        case "continuousCtx":cfg.contextMode=v?"continuous":"independent";break;
+        case "autoRelogin":cfg.autoRelogin=v;break; case "keepSession":cfg.keepSession=v;break; case "bgAutoSubmit":cfg.bgAutoSubmit=v;break; case "autoBack":cfg.autoBack=v;break; case "keepScreenOn":cfg.keepScreenOn=v;break; case "bgKeepAwake":cfg.bgKeepAwake=v;break; } }
+
+    private void saveCfg(){
+        try{
+            JSONObject o=new JSONObject();
+            o.put("endpoint", trim(cfg.api)); o.put("apiKey", trim(cfg.key)); o.put("model", trim(cfg.model));
+            o.put("visionModel", trim(cfg.visionModel)); o.put("vision", cfg.vision); o.put("deepThink", cfg.deepThink);
+            o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin);
+            o.put("contextWindow", cfg.contextWindow); o.put("maxTokens", cfg.maxTokens); o.put("maxBatch", cfg.maxBatch);
+            o.put("temperature", cfg.temperature);
+            o.put("reasoning", cfg.reasoning==null?"none":cfg.reasoning);
+            o.put("reasoningLevels", cfg.reasoningLevels==null?"none,low,medium,high,max":cfg.reasoningLevels);
+            o.put("mode", cfg.mode==null?"chat":cfg.mode);
+            JSONObject a=new JSONObject();
+            a.put("exam",cfg.autoExam); a.put("work",cfg.autoWork); a.put("quiz",cfg.autoQuiz); a.put("submit",cfg.autoSubmit); a.put("chain",cfg.chainWork);
+            o.put("auto", a);
+            o.put("autoSign", cfg.autoSign); o.put("faceSign", cfg.faceSign); o.put("signMock", cfg.signMock);
+            o.put("signUseLockLoc", cfg.signUseLockLoc); o.put("signCodeAuto", cfg.signCodeAuto); o.put("signAutoMakeup", cfg.signAutoMakeup);
+            o.put("signGesture", cfg.signGesture); o.put("aiRecheck", cfg.aiRecheck); o.put("contextMode", cfg.contextMode==null?"independent":cfg.contextMode);
+            o.put("answerSpeed", cfg.answerSpeed==null?"normal":cfg.answerSpeed);
+            o.put("loginAccount", cfg.loginAccount==null?"":cfg.loginAccount); o.put("loginPassword", cfg.loginPassword==null?"":cfg.loginPassword);
+            o.put("autoRelogin", cfg.autoRelogin); o.put("keepSession", cfg.keepSession); o.put("bgAutoSubmit", cfg.bgAutoSubmit); o.put("keepScreenOn", cfg.keepScreenOn); o.put("bgKeepAwake", cfg.bgKeepAwake); o.put("autoBack", cfg.autoBack);
+            // 保留 已 有 的 签到 位置/锁 定
+            String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
+                if(old.has("signLocation")) o.put("signLocation", old.get("signLocation"));
+                if(old.has("signLocked")) o.put("signLocked", old.get("signLocked"));
+                if(old.has("gesture")) o.put("gesture", old.get("gesture"));
+                // 保 留 KSN 引 导/检 更/仓 库 标 记 (别 被 设 置 保 存 清 掉)
+                for(String k : new String[]{"ksn_onboarded","ksnLastUpdateTag","ksnRepo","ksnContactQq"}){ if(old.has(k)) o.put(k, old.get(k)); } }
+            boolean ok=KsnConfig.save(this, o.toString());
+            Toast.makeText(this, ok?"KSN 配置 已 保存 · 重启 也 生效":"保存失败", Toast.LENGTH_LONG).show();
+            if(ok) finish();
+        }catch(Throwable t){ Toast.makeText(this,"保存失败: "+t.getMessage(),Toast.LENGTH_LONG).show(); }
+    }
+    private void saveCfgSilent(){ try{
+        JSONObject o=new JSONObject();
+        o.put("endpoint", trim(cfg.api)); o.put("apiKey", trim(cfg.key)); o.put("model", trim(cfg.model));
+        o.put("visionModel", trim(cfg.visionModel)); o.put("vision", cfg.vision); o.put("deepThink", cfg.deepThink);
+        o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin);
+        o.put("contextWindow", cfg.contextWindow); o.put("maxTokens", cfg.maxTokens); o.put("maxBatch", cfg.maxBatch);
+        o.put("temperature", cfg.temperature); o.put("reasoning", cfg.reasoning==null?"none":cfg.reasoning);
+        o.put("reasoningLevels", cfg.reasoningLevels==null?"none,low,medium,high,max":cfg.reasoningLevels);
+        o.put("mode", cfg.mode==null?"chat":cfg.mode);
+        JSONObject a=new JSONObject(); a.put("exam",cfg.autoExam); a.put("work",cfg.autoWork); a.put("quiz",cfg.autoQuiz); a.put("submit",cfg.autoSubmit); a.put("chain",cfg.chainWork);
+        o.put("auto", a); o.put("autoSign",cfg.autoSign); o.put("faceSign",cfg.faceSign); o.put("signMock",cfg.signMock);
+        o.put("signUseLockLoc",cfg.signUseLockLoc); o.put("signCodeAuto",cfg.signCodeAuto); o.put("signAutoMakeup",cfg.signAutoMakeup);
+        o.put("signGesture",cfg.signGesture); o.put("aiRecheck",cfg.aiRecheck); o.put("contextMode",cfg.contextMode==null?"independent":cfg.contextMode);
+        o.put("answerSpeed",cfg.answerSpeed==null?"normal":cfg.answerSpeed);
+        o.put("loginAccount",cfg.loginAccount==null?"":cfg.loginAccount); o.put("loginPassword",cfg.loginPassword==null?"":cfg.loginPassword);
+        o.put("autoRelogin",cfg.autoRelogin); o.put("keepSession",cfg.keepSession);
+        String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
+            if(old.has("signLocation")) o.put("signLocation", old.get("signLocation"));
+            if(old.has("signLocked")) o.put("signLocked", old.get("signLocked"));
+            if(old.has("gesture")) o.put("gesture", old.get("gesture"));
+            for(String k : new String[]{"ksn_onboarded","ksnLastUpdateTag","ksnRepo","ksnContactQq"}){ if(old.has(k)) o.put(k, old.get(k)); } }
+        KsnConfig.save(this, o.toString());
+    }catch(Throwable t){} }
+    private String trim(String s){ return s==null?"":s.trim(); }
+    private int parseInt(String s, int d){ try{ return Integer.parseInt(s.trim()); }catch(Throwable t){ return d; } }
+    private double parseFloat(String s, double d){ try{ return Double.parseDouble(s.trim()); }catch(Throwable t){ return d; } }
+    private void refreshBridgeRow(){
+      if(bridgeStatusRow==null) return;
+      try{ bridgeStatusRow.setText("双 桥 状 态: "+com.ka.ksn.KsnInject.bridgeStatus()); }
+      catch(Throwable t){ bridgeStatusRow.setText("双 桥 状 态: 读 取 失 败"); }
+    }
+    @Override protected void onPause(){
+      super.onPause();
+      if(bridgePoll!=null && bridgePollR!=null) bridgePoll.removeCallbacks(bridgePollR);
+    }
+    @Override protected void onResume(){
+      super.onResume();
+      if(bridgePoll!=null && bridgePollR!=null) bridgePoll.postDelayed(bridgePollR,1000);
+    }
+    private int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density); }
+    private LinearLayout.LayoutParams lp(int w,int h,float weight){ LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(w,h); if(weight>0) p.weight=weight; return p; }
+}
