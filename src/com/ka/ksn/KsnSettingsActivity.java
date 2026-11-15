@@ -134,9 +134,6 @@ public class KsnSettingsActivity extends Activity {
         addSwitch(acard,"交 卷 完 成 后 自 动 后 退 (回 学 习通 列 表, 免 卡 死 退 不 出)","autoBack");
         addSwitch(acard,"屏 幕 常 亮 挂 机 (KSN 答 题 时 不 熄 屏, 最 可 靠)","keepScreenOn");
         addSwitch(acard,"熄 屏 保 活 (CPU 唤 起 锁, 尽 力 防 杀; VIVO 需 配 合 电池 白 名 单)","bgKeepAwake");
-        addSwitch(acard,"题 库 优 先 (柠 蒙 内 置, 命 中 直 用/省AI; 关=全 走 AI)","tikuFirst");
-        addSwitch(acard,"视 频 刷 课 (后 台 按 心 跳 报 进 度; 默 认 关)","autoVideo");
-        addSwitch(acard,"课 程 审 计 (汇 总 各 课 还 差 什 么)","videoAudit");
         // 思考 档位 (reasoning): 内联 行, 拿 到 value view 好 实时 刷新 (探 到 档位 后 可 改)
         LinearLayout rr=new LinearLayout(this); rr.setOrientation(LinearLayout.HORIZONTAL); rr.setGravity(Gravity.CENTER_VERTICAL); rr.setPadding(dp(15),dp(14),dp(15),dp(14));
         TextView rt=new TextView(this); rt.setText("当 前 思考 档 位 (low/medium/high/max)"); rt.setTextColor(0xFF222222); rt.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
@@ -818,7 +815,6 @@ public class KsnSettingsActivity extends Activity {
         case "autoSign":return cfg.autoSign; case "faceSign":return cfg.faceSign; case "signMock":return cfg.signMock;
         case "signUseLockLoc":return cfg.signUseLockLoc; case "signCodeAuto":return cfg.signCodeAuto; case "signAutoMakeup":return cfg.signAutoMakeup;
         case "signGesture":return cfg.signGesture; case "aiRecheck":return cfg.aiRecheck; case "continuousCtx":return "continuous".equals(cfg.contextMode); case "autoRelogin":return cfg.autoRelogin; case "keepSession":return cfg.keepSession; case "bgAutoSubmit":return cfg.bgAutoSubmit; case "autoBack":return cfg.autoBack; case "keepScreenOn":return cfg.keepScreenOn; case "bgKeepAwake":return cfg.bgKeepAwake;
-        case "tikuFirst":return cfg.tikuFirst; case "autoVideo":return cfg.autoVideo; case "videoAudit":return cfg.videoAudit;
         case "qrSign":return cfg.qrSign; case "photoSign":return cfg.photoSign; case "signOut":return cfg.signOut; default:return false; } }
     private void setBool(String k, boolean v){ switch(k){
         case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break;
@@ -829,7 +825,6 @@ public class KsnSettingsActivity extends Activity {
         case "signGesture":cfg.signGesture=v;break; case "aiRecheck":cfg.aiRecheck=v;break;
         case "continuousCtx":cfg.contextMode=v?"continuous":"independent";break;
         case "autoRelogin":cfg.autoRelogin=v;break; case "keepSession":cfg.keepSession=v;break; case "bgAutoSubmit":cfg.bgAutoSubmit=v;break; case "autoBack":cfg.autoBack=v;break; case "keepScreenOn":cfg.keepScreenOn=v;break; case "bgKeepAwake":cfg.bgKeepAwake=v;break;
-        case "tikuFirst":cfg.tikuFirst=v;break; case "autoVideo":cfg.autoVideo=v;break; case "videoAudit":cfg.videoAudit=v;break;
         case "qrSign":cfg.qrSign=v;break; case "photoSign":cfg.photoSign=v;break; case "signOut":cfg.signOut=v;break; } }
 
     private void saveCfg(){
@@ -852,8 +847,6 @@ public class KsnSettingsActivity extends Activity {
             o.put("answerSpeed", cfg.answerSpeed==null?"normal":cfg.answerSpeed);
             o.put("loginAccount", cfg.loginAccount==null?"":cfg.loginAccount); o.put("loginPassword", cfg.loginPassword==null?"":cfg.loginPassword);
             o.put("autoRelogin", cfg.autoRelogin); o.put("keepSession", cfg.keepSession); o.put("bgAutoSubmit", cfg.bgAutoSubmit); o.put("keepScreenOn", cfg.keepScreenOn); o.put("bgKeepAwake", cfg.bgKeepAwake); o.put("autoBack", cfg.autoBack);
-            o.put("tikuSource", cfg.tikuSource==null?"auto":cfg.tikuSource); o.put("tikuEndpoint", cfg.tikuEndpoint==null?"":cfg.tikuEndpoint); o.put("tikuToken", cfg.tikuToken==null?"":cfg.tikuToken); o.put("tikuFirst", cfg.tikuFirst);
-            o.put("autoVideo", cfg.autoVideo); o.put("videoAudit", cfg.videoAudit); o.put("videoConcur", cfg.videoConcur); o.put("videoSpeed", cfg.videoSpeed);
             o.put("qrSign", cfg.qrSign); o.put("photoSign", cfg.photoSign); o.put("signOut", cfg.signOut);
             // 保留 已 有 的 签到 位置/锁 定
             String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
