@@ -387,6 +387,56 @@ public class KsnSign {
     finally{ if(c!=null)c.disconnect(); }
   }
   private static String urlenc(String s){ try{ return java.net.URLEncoder.encode(s==null?"":s,"UTF-8"); }catch(Throwable t){ return ""; } }
+
+  // ---------- 公 共 桥 (供 KsnVideo 等 其 他 类 复 用 学 通 cookie/HTTP) ----------
+  public static String httpPub(Context ctx, String method, String url, String form, String cookie){ return http(ctx,method,url,form,cookie); }
+  public static String ckPub(Context ctx){ return cookieHeader(ctx); }
+  public static String base(){ return BASE; }
+
+  /** 二 维 码 签 到: refreshQRCode 拿 enc (签 到 码 只 存 在 二 维 码 里, 不 知 码 也 能 刷 新 取 回). 失 败 返 "" */
+  public static String qrEnc(Context ctx, long activePrimaryId){
+    try{
+      String r=http(ctx,"GET",BASE+"/v2/apis/sign/refreshQRCode?activeId="+activePrimaryId,null,cookieHeader(ctx));
+      if(r==null||r.trim().length()==0||r.trim().startsWith("<")) return "";
+      JSONObject j=new JSONObject(r); JSONObject d=j.optJSONObject("data"); if(d!=null) j=d;
+      String enc=j.optString("enc", j.optString("code",""));
+      Log.i(TAG,"qrEnc apid="+activePrimaryId+" → "+(enc.length()>0?"有 enc":"无"));
+      return enc;
+    }catch(Throwable t){ Log.i(TAG,"qrEnc err "+t); return ""; }
+  }
+
+  /** 拍 照 签 到 (超 星 云 盘): 拿 token; 完 整 多 部 件 上 传 需 真 机 确 认 字 段, 这 里 做 到 token + 骨 架, 不 伪 装 成 功 */
+  public static String uploadPhoto(Context ctx, byte[] photo){
+    try{
+      String tok=http(ctx,"GET","https://pan-yz.chaoxing.com/api/token/uservalid",null,cookieHeader(ctx));
+      String token=tok==null?"":tok.trim();
+      if(token.length()==0){ Log.i(TAG,"uploadPhoto 无 token"); return ""; }
+      Log.i(TAG,"uploadPhoto token len="+token.length()+" bytes="+(photo==null?0:photo.length)+" (多 部 件 上 传 字 段 待 真 机 确 认)");
+      return token;   // 先 交 回 token; 真 正 objectId 上 传 需 探 测 字 段 后 补
+    }catch(Throwable t){ Log.i(TAG,"uploadPhoto err "+t); return ""; }
+  }
+
+  /** 签 退: 找 activeType==74 的 活 动, 走 同 一 条 stuSignajax 提 交 (只 差 活 动 类 型) */
+  public static String signOut(Context ctx){
+    try{
+      String r=http(ctx,"GET",BASE+"/v2/apis/active/student/activelist?fid=0&showNotStartedActive=1",null,cookieHeader(ctx));
+      if(r==null||r.trim().startsWith("<")) return "无 签 退 活 动 或 会 话 失 效";
+      JSONObject root=new JSONObject(r); JSONObject d=root.optJSONObject("data"); if(d!=null) root=d;
+      JSONArray list=root.optJSONArray("activeList"); if(list==null) list=root.optJSONArray("records"); if(list==null) return "无 签 退 活 动";
+      StringBuilder s=new StringBuilder();
+      for(int i=0;i<list.length();i++){
+        JSONObject a=list.optJSONObject(i); if(a==null) continue;
+        int at=a.optInt("activeType",2); if(at!=74) continue;   // 只 签 退
+        long apid=a.optLong("activePrimaryId", a.optLong("id",0));
+        long cid=a.optLong("courseId",0), clid=a.optLong("classId",0), uid=a.optLong("uid",0);
+        String res=sign(ctx,apid,cid,clid,uid,loadLocation(ctx),true,null,null,null);
+        s.append(a.optString("activeName","")).append(" → ").append(res).append(" | ");
+      }
+      if(s.length()==0) return "无 可 签 退 活 动";
+      Log.i(TAG,"signOut "+s);
+      return s.toString();
+    }catch(Throwable t){ return "签 退 err:"+t; }
+  }
   private static String readAll(InputStream is){ if(is==null) return "";
     try{ BufferedReader r=new BufferedReader(new InputStreamReader(is,"UTF-8")); StringBuilder b=new StringBuilder(); String l;
       while((l=r.readLine())!=null) b.append(l).append('\n'); r.close(); return b.toString(); }
