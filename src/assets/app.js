@@ -239,11 +239,6 @@
     ksnLastAnswerValid=false; return "无答案";
   }
 
-  // 异 步 桥 回 调: 后 台 (Java) 算 完 AI → evaluateJavascript("__ksnNativeAnswer(id,res)") → 这 里 收 到 后 执 行 存 住 的 回 调.
-  // 目 的: ksnAnswer 改 异 步 后 不 阻 塞 JS 主 线 程 (点 题 不 死 机).
-  window.__ksnNativeCb=null;
-  window.__ksnNativeAnswer=function(id, res){ if(window.__ksnNativeCb){ var cb=window.__ksnNativeCb; window.__ksnNativeCb=null; try{ cb(res); }catch(_){} } };
-
   window.__ksnAutoFill=function(answers){
     try{
       answers=(answers||[]).filter(function(a){ var v=(a&&a.value==null?"":""+(a.value));
@@ -377,13 +372,8 @@
           finished();
           ksnChainNext();   // 即 时 串 联: 0.6s 后 翻 页 + 1s 补 扫 答 (末 题 0.8s 链 式 交 卷)
         };
-        if(typeof r==="string" && r.indexOf("PENDING:")===0){
-          window.__ksnNativeCb=handle;   // 等 后 台 回 调 __ksnNativeAnswer(id,res); JS 主 线 程 立 刻 空 闲 → 点 题 不 死 机
-          setTimeout(function(){ if(window.__ksnNativeCb===handle){ window.__ksnNativeCb=null; setMsg("AI 未 及 时 回 调 (页 面/桥 丢 了), 可 重 试"); finished(); } }, 95000);
-          return;
-        }
-        if(r && typeof r.then==="function"){ r.then(handle); }   // 二 路 桥 异 步
-        else { handle(r); return; }                              // 老 版 桥 同 步
+        if(r && typeof r.then==="function"){ r.then(handle); }   // 二 路 桥 (ksnmsg) 异 步
+        else { handle(r); return; }                              // JSI 同 步 (120)
       }catch(e){ setMsg("native error:"+e); }
     }
     loadCfg(function(cfg){
