@@ -116,7 +116,7 @@
 
   // ---------- 扫题 (含图) ----------
   function pick(sel){ return Array.prototype.slice.call(document.querySelectorAll(sel),0); }
-  function qtype(t){ t=(t||"").replace(/\s+/g,""); if(/单选|判断/.test(t))return"single"; if(/多选/.test(t))return"multi"; if(/简答|论述|名词|填空/.test(t))return"essay"; return"unknown"; }
+  function qtype(t){ t=(t||"").replace(/\s+/g,""); if(/判断|对错/.test(t))return"judge"; if(/单选/.test(t))return"single"; if(/多选/.test(t))return"multi"; if(/简答|论述|名词|填空/.test(t))return"essay"; return"unknown"; }
   function imgDataURLs(el){
     var imgs = el? el.querySelectorAll("img") : [];
     var out=[];
@@ -165,7 +165,7 @@
   }
 
   var DEFAULTCFG={endpoint:"",apiKey:"",model:"",temperature:0,
-    systemPrompt:"你是超级助教。用户发给你一批编号题目(可能带图)。直接给答案, 不要复述题目。只输出JSON {\"answers\":[{\"qid\":\"q0\",\"value\":\"...\"}]}。单选填选项字母;判断填 对/错;多选填多字母;填空/简答简短。有图的题请看图作答。"};
+    systemPrompt:"你是超级助教。用户发给你一批编号题目(可能带图)。直接给答案, 不要复述题目。只输出JSON {\"answers\":[{\"qid\":\"q0\",\"value\":\"...\"}]}。题目行里 (judge) 标注的是判断题, 只填「对」或「错」两个字; 单选填选项字母;多选填多字母;填空/简答简短。有图的题请看图作答。"};
   function mergeCfg(){ var o={}; for(var i=0;i<arguments.length;i++){ var s=arguments[i]; if(!s)continue; for(var k in s){ if(s.hasOwnProperty(k)) o[k]=s[k]; } } return o; }
   // 用户配置 (KSN 面板 保存的 ksn_user.json): 最高优先. 面板填的 API/Key/模型/视觉模型/参数 立即生效
   function loadUserCfg(cb){
@@ -271,6 +271,15 @@
         if(isEssay){
           var ta=items[i].querySelector("textarea,[contenteditable=true],input[type=text],.edui-textarea,[class*=answer]");
           if(ta)setNativeValue(ta,val);
+          continue;
+        }
+        // 判 断 题: 值 是 对/错 (或 正 确/错 误/√/×) → 点 对 应 的 对 或 错 选 项 (不 走 字 母 匹 配, 免 跳 过)
+        if(dt && /判断|对错/i.test(dt)){
+          var wantRight=/对|正确|√|true/i.test(val);
+          for(var kk=0;kk<opts.length;kk++){ var ot=(opts[kk].textContent||"").trim();
+            var optR=/对|正确|√/i.test(ot), optW=/错|错误|×|✗/i.test(ot);
+            if(wantRight&&optR){ try{opts[kk].click();}catch(_){} break; }
+            if(!wantRight&&optW){ try{opts[kk].click();}catch(_){} break; } }
           continue;
         }
         var letters=val.toUpperCase().replace(/[^A-Z]/g,"");
