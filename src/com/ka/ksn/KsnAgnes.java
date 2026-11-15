@@ -39,6 +39,15 @@ public class KsnAgnes {
     boolean autoBack=false;      // 交 卷 完 成 后 自 动 后 退 一 层 (回 学 习通 列 表, 免 手 动 找 退 出)
     boolean keepScreenOn=false;  // KSN 运 行 时 屏 幕 常 亮 (webview JS 永 不 挂 起, 100% 可 靠 的 挂 机 模 式)
     boolean bgKeepAwake=false;   // 熄 屏 保 活: CPU 唤 起 锁 + 尽 力 防 杀 (VIVO 等 激 进 系 统 不 保 证 webview 不 挂 起)
+    // 题 库 (xxt 思 路: 题 库 优 先, 大 模 型 兜 底) — 公 网 题 库, 无 需 学 通 登 录
+    String tikuSource="auto";       // auto=内 置 柠 蒙 | lemon | yanxi | tikuadapter | off
+    String tikuEndpoint="", tikuToken="";
+    boolean tikuFirst=false;       // 题 库 命 中 直 接 用, 没 命 中 才 走 AI (默 认 关; 开=题 库 优 先, 省 AI/可 离 线)
+    // 视 频 刷 课 + 课 程 审 计 (默 认 全 关, 不 影 响 现 有 答 题/签 到)
+    boolean autoVideo=false, videoAudit=false;
+    int videoConcur=1; float videoSpeed=1.0f;
+    // 签 到 增 强: 二 维 码 / 拍 照 云 盘 / 签 退 (默 认 全 关)
+    boolean qrSign=false, photoSign=false, signOut=false;
   }
 
   public static Cfg load(Context c){
@@ -76,6 +85,13 @@ public class KsnAgnes {
           x.autoBack=o.optBoolean("autoBack",false);
           x.keepScreenOn=o.optBoolean("keepScreenOn",false);
           x.bgKeepAwake=o.optBoolean("bgKeepAwake",false);
+          x.tikuSource=o.optString("tikuSource","auto");
+          x.tikuEndpoint=o.optString("tikuEndpoint",""); x.tikuToken=o.optString("tikuToken","");
+          x.tikuFirst=o.optBoolean("tikuFirst",true);
+          x.autoVideo=o.optBoolean("autoVideo",false); x.videoAudit=o.optBoolean("videoAudit",false);
+          if(o.has("videoConcur")) x.videoConcur=o.getInt("videoConcur");
+          if(o.has("videoSpeed")) x.videoSpeed=(float)o.optDouble("videoSpeed",1.0);
+          x.qrSign=o.optBoolean("qrSign",false); x.photoSign=o.optBoolean("photoSign",false); x.signOut=o.optBoolean("signOut",false);
         }
       }catch(Throwable t){ Log.i("KSN-AGNES","cfg err="+t.getMessage()); }
     }
@@ -102,8 +118,75 @@ public class KsnAgnes {
   /** 内置 answer (无 Context): 走 默认 配置 */
   public static String answer(String questionsText){ return answer(null, questionsText); }
 
-  /** 纯 文本 答题 */
-  public static String answer(Context ctx, String questionsText){ return ask(ctx, questionsText, null); }
+  /** 纯 文本 答题 (题 库 优 先 + 大 模 型 兜 底; 题 库 关/没 命 中 时 行 为 与 原 来 完 全 一 样) */
+  public static String answer(Context ctx, String questionsText){
+    Cfg x=load(ctx);
+    if(x.tikuFirst && x.tikuSource!=null && !"off".equalsIgnoreCase(x.tikuSource.trim())){
+      String t=tikuAnswer(ctx, x, questionsText);
+      if(t!=null) return t;   // 题 库 覆 盖 (全 命 中, 或 部 分 命 中 已 合 并 AI)
+    }
+    return ask(ctx, questionsText, null);
+  }
+
+  /** 题库优先 + AI 兜底: 全命中→只用题库(省AI); 部分命中→AI补+题库覆盖; 0命中/关/格式不符→null(走纯AI) */
+  private static String tikuAnswer(Context ctx, Cfg x, String questionsText){
+    String txt=questionsText==null?"":questionsText.trim();
+    if(!txt.startsWith("[")) return null;   // 带上下文前缀/非批格式 → 跳过题库, 走AI (不改变行为)
+    String[] qs=parseBatch(txt);
+    if(qs.length==0) return null;
+    String[] tikuVals=new String[qs.length]; int hits=0;
+    for(int i=0;i<qs.length;i++){
+      String[] p=qs[i].split("\u0001",2);
+      String type=p[0]; String stem=p.length>1?p[1]:p[0];
+      KsnTiku.Hit h=KsnTiku.lookup(ctx, x, stem, type);
+      if(h!=null){ tikuVals[i]=h.value; hits++; }
+    }
+    if(hits==0) return null;
+    if(hits<qs.length){
+      String ai=ask(ctx, questionsText, null);
+      java.util.Map<Integer,String> amap=aiAnswerMap(ai);
+      String[] merged=new String[qs.length];
+      for(int i=0;i<qs.length;i++) merged[i]=(tikuVals[i]!=null)? tikuVals[i] : (amap.containsKey(i)? amap.get(i): "");
+      Log.i("KSN-AGNES","题库 "+hits+"/"+qs.length+" 命中, 其余 AI");
+      return buildAnswersJson(merged);
+    }
+    Log.i("KSN-AGNES","题库 全命中 "+qs.length+" 题, 跳过 AI");
+    return buildAnswersJson(tikuVals);
+  }
+  /** 拆批: "[idx] (type) stem" 按 \n\n 分, 每行 → "type\u0001stem" */
+  private static String[] parseBatch(String text){
+    String[] chunks=text.split("\n\n+"); String[] out=new String[chunks.length];
+    for(int i=0;i<chunks.length;i++){
+      String c=chunks[i].trim(); String type="", stem=c;
+      java.util.regex.Matcher m=java.util.regex.Pattern.compile("^\\[\\d+\\]\\s*\\(([^)]*)\\)\\s*(.*)$").matcher(c);
+      if(m.find()){ type=m.group(1).trim(); stem=m.group(2).trim(); }
+      out[i]=type+"\u0001"+stem;
+    }
+    return out;
+  }
+  /** 解析 AI 返回 {"answers":[{"qid":"q0","value":"A"}]} → pos→value (qid "q"+pos 或按序) */
+  private static java.util.Map<Integer,String> aiAnswerMap(String aiResult){
+    java.util.Map<Integer,String> m=new java.util.HashMap<>();
+    try{
+      String s=aiResult==null?"":aiResult; int bs=s.indexOf("{"), be=s.lastIndexOf("}");
+      if(bs>=0&&be>bs) s=s.substring(bs,be+1);
+      JSONObject o=new JSONObject(s); JSONArray a=o.optJSONArray("answers");
+      if(a!=null){ for(int i=0;i<a.length();i++){ JSONObject q=a.optJSONObject(i); if(q==null) continue;
+        int pos=i; String qid=q.optString("qid","");
+        if(qid.startsWith("q")&&qid.length()>1){ try{ pos=Integer.parseInt(qid.substring(1)); }catch(Throwable t){} }
+        m.put(pos, q.optString("value",""));
+      }}
+    }catch(Throwable t){}
+    return m;
+  }
+  /** 按 pos 拼 {"answers":[{"qid":"q0","value":..},..]} (空=该题留白) */
+  private static String buildAnswersJson(String[] vals){
+    try{
+      JSONArray a=new JSONArray();
+      for(int i=0;i<vals.length;i++){ JSONObject q=new JSONObject(); q.put("qid","q"+i); q.put("value", vals[i]==null?"":vals[i]); a.put(q); }
+      JSONObject o=new JSONObject(); o.put("answers", a); return o.toString();
+    }catch(Throwable t){ return "{\"answers\":[]}"; }
+  }
 
   /** 视觉 答题 (图片 base64, 走 visionModel; 未 开 视觉 则 退 文本) */
   public static String answerImage(Context ctx, String questionsText, String imageBase64){
