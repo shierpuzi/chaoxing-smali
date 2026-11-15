@@ -144,21 +144,22 @@ public class KsnTiku {
         if(raw==null) return null;
         String r=raw.trim();
         if(type!=null && type.contains("判断")){
-            if(r.equalsIgnoreCase("true")||r.equalsIgnoreCase("对")||r.equals("√")||r.contains("对")&&r.length()<=4) return "对";
-            if(r.equalsIgnoreCase("false")||r.equalsIgnoreCase("错")||r.equals("×")||r.equals("✕")) return "错";
+            if(r.equalsIgnoreCase("true")||r.equals("对")||r.equals("正确")||r.equals("√")||r.equals("V")||r.equals("v")||r.equalsIgnoreCase("right")) return "对";
+            if(r.equalsIgnoreCase("false")||r.equals("错")||r.equals("错误")||r.equals("×")||r.equals("✕")||r.equals("X")||r.equals("x")||r.equalsIgnoreCase("wrong")) return "错";
+            if(r.contains("对")||r.contains("正确")) return "对";   // 兜 底
+            if(r.contains("错")||r.contains("错误")) return "错";
             return null;
         }
         if(type!=null && type.contains("多选")){
-            // 提取所有大写字母, 排序去重 (A,B,C → "ABC")
             java.util.TreeSet<Character> set=new java.util.TreeSet<>();
-            for(char ch:r.toCharArray()){ if(ch>='A'&&ch<='Z') set.add(ch); }
+            for(char ch:r.toCharArray()){ if((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')) set.add(Character.toUpperCase(ch)); }
             StringBuilder sb=new StringBuilder(); for(char c:set) sb.append(c);
             return sb.length()>0? sb.toString(): null;
         }
-        // 单选 / 填空 / 简答: 若是单个字母 (A-D) 直接给; 否则给原文 (简答)
-        if(r.length()==1 && r.charAt(0)>='A' && r.charAt(0)<='Z') return r;
-        // 单选答案里常带说明 "选 B" → 提第一个大写字母
-        for(int i=0;i<r.length();i++){ char ch=r.charAt(i); if(ch>='A'&&ch<='Z') return String.valueOf(ch); }
+        // 单选: 单 个 字 母 (含 小 写) → 大 写
+        if(r.length()==1){ char c=r.charAt(0); if((c>='A'&&c<='Z')||(c>='a'&&c<='z')) return String.valueOf(Character.toUpperCase(c)); }
+        // 从 文 本 里 提 第 一 个 字 母 (大/小 写) → 大 写 ("选 b" → B)
+        for(int i=0;i<r.length();i++){ char ch=r.charAt(i); if((ch>='A'&&ch<='Z')||(ch>='a'&&ch<='z')) return String.valueOf(Character.toUpperCase(ch)); }
         return r.length()>0 ? (r.length()>50? r.substring(0,50): r) : null;   // 简答截断
     }
 
