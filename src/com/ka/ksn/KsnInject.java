@@ -1,0 +1,429 @@
+package com.ka.ksn;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileWriter;
+import org.json.JSONObject;
+public class KsnInject {
+  public static final String TAG="KSN";
+  // 每 3s 在 宿 主 Activity 的 webview 上 注 入 隐 蔽 版 app.js + native Agnes/配 置/落 盘 桥,
+  // 让 考 试/作 业/讨 论(WebAppCommonViewer)页 App 自 己 自 动 答; 数 据 可 爬 取 到 文 件/dump
+  public static void start(final Context ctx){
+    if(ctx!=null){ try{ if(appCtx==null) appCtx=ctx.getApplicationContext(); }catch(Throwable t){} if(ctx instanceof android.app.Activity) curActivity=(android.app.Activity)ctx; }
+    Log.i(TAG,"INJECT start ctx="+(ctx==null?"null":ctx.getClass().getName())+" isAct="+(ctx instanceof android.app.Activity));
+    final Handler h=new Handler(Looper.getMainLooper());
+    final boolean isAct = ctx instanceof android.app.Activity;
+    // app.js 走 内联 base64 注入 (不 依赖 WebView file-access 设置; <script src=file://> 常 被 宿主 禁用)
+    final String boot = buildBoot(ctx);
+    final Runnable r=new Runnable(){
+      int n=0;
+      public void run(){
+        try{
+          // 屏 幕 常 亮 (keepScreenOn 开): webview JS 永 不 挂 起 → 挂 机 100% 可 靠; 每 10 tick 重 读 配 置
+          if(isAct && n%10==0){
+            com.ka.ksn.KsnAgnes.Cfg kc=com.ka.ksn.KsnAgnes.load(appCtx!=null?appCtx:ctx);
+            if(kc!=null && kc.keepScreenOn){
+              ((android.app.Activity)ctx).getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+          }
+          View root = isAct? ((android.app.Activity)ctx).getWindow().getDecorView() : null;
+          if(root!=null){
+            WebView wv=find(root);
+            if(wv!=null){ String u=wv.getUrl();
+              if(u!=null && u.startsWith("http")){
+                if(n==0) Log.i(TAG,"INJECT wv found url="+u);
+                processWebView(wv, ctx, boot, n);
+              } else { if(n<4) Log.i(TAG,"INJECT wv url non-http ="+u); }
+            } else { if(n<4) Log.i(TAG,"INJECT no webview yet (root childCount="+((android.view.ViewGroup)root).getChildCount()+")"); }
+          } else { if(n<4) Log.i(TAG,"INJECT root null"); }
+        }catch(Throwable t){ Log.i(TAG,"INJECT err "+t); }
+        n++;
+        if(n<600) h.postDelayed(this,1500);   // 1.5s 循 环 (≈15 分 钟)
+      }
+    };
+    h.postDelayed(r,2000);   // 2000ms 首 次 (120 原 样)
+    // 暂 停/继 续 按 钮 + 隐 蔽 白 点 已 删 (无 实 效 且 有 被 发 现 风 险); KSN 恒 开 (ksnOn=true), 后 台 自 动 作 答 走 监 测 服 务 + 后 台 自 动 开 关.
+  }
+  /** 隐蔽 白 开关 (答题/考试 界面 右上 角 一 小 白 点): 点 一下 暂停/恢复 自动 答题. 视觉 尽量 淡 到 不 易 被 发现. */  public static boolean ksnOn=true;
+  public static Context appCtx;   // app 级 兜 底 上 下 文 (KsnBridge 的 mCtx 偶 为 null 时 用 它 读 配 置/发 通 知)
+  public static android.app.Activity curActivity;   // 最 近 活 动 Activity (自 动 重 登 用)
+  private static boolean reloginTried=false;
+  /** 被 踢 到 登 录 页 时 自 动 填 账 号/密 码 + 点 登 录 (设 置 里 预 填, 只 存 本 地 ksn_user.json).
+   *  在 登 录 页 onResume 由 smali 调 用. 按 资 源 id et_account/et_password/btn_login 精 确 填. */
+  public static void reloginTick(android.app.Activity a){
+    if(a==null) return;
+    curActivity=a;
+    try{
+      com.ka.ksn.KsnAgnes.Cfg c=com.ka.ksn.KsnAgnes.load(appCtx!=null?appCtx:a);
+      if(!c.autoRelogin || c.loginAccount==null || c.loginAccount.length()==0){ reloginTried=false; return; }
+      if(reloginTried) return;   // 一 次 只 试 一 轮, 防 重 复 填
+      reloginTried=true;
+      android.content.Context app=appCtx!=null?appCtx:a.getApplicationContext();
+      String pkg=app.getPackageName();
+      int idA=app.getResources().getIdentifier("et_account","id",pkg);
+      int idP=app.getResources().getIdentifier("et_password","id",pkg);
+      int idB=app.getResources().getIdentifier("btn_login","id",pkg);
+      android.view.View root=a.getWindow().getDecorView();
+      android.widget.EditText acc=(idA!=0)?(android.widget.EditText)root.findViewById(idA):null;
+      android.widget.EditText pwd=(idP!=0)?(android.widget.EditText)root.findViewById(idP):null;
+      if(acc==null && pwd==null){ // 未 到 登 录 表 单 → 放 下 次
+        reloginTried=false; return; }
+      if(acc!=null){ acc.setText(c.loginAccount); }
+      if(pwd!=null){ pwd.setText(c.loginPassword==null?"":c.loginPassword); }
+      Log.i("KSN","自 动 重 登: 填 账 号 "+c.loginAccount+" …");
+      if(idB!=0){ android.view.View b=root.findViewById(idB); if(b!=null){ b.setEnabled(true); b.performClick(); Log.i("KSN","自 动 重 登: 点 登 录"); } }
+      // 点 完 后 允 许 下 一 次 被 踢 再 试
+      new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable(){ public void run(){ reloginTried=false; } }, 6000);
+    }catch(Throwable t){ Log.i("KSN","relogin err "+t); reloginTried=false; }
+  }
+  /** 跳 登 录 页 后 轮 询 自 动 重 登: 每 1.5s 试 一 次 reloginTick, 共 ~30s (表 单 一 上 来 就 填 好 点 登 录) */
+  public static void reloginPoll(final android.app.Activity a){
+    if(a==null) return;
+    new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable(){
+      int n=0;
+      @Override public void run(){
+        try{ reloginTick(a); n++; if(n<20 && !a.isFinishing()) this.run(); }catch(Throwable t){}
+      }
+    });
+  }
+  // (暂 停/继 续 按 钮 与 隐 蔽 白 点 已 删: KSN 恒 开 ksnOn=true; app.js 的 __KSN_SET 仍 保 留 但 无 UI 触 发)
+  /** 读 assets/app.js → base64 → 一段 自 解码 运行 的 启动 脚本 (UTF-8 安全); 重复 注入 用 __KSN_INJ 去 重 */
+  private static String buildBoot(Context ctx){
+    try{
+      java.io.InputStream is=ctx.getAssets().open("app.js");
+      byte[] buf=new byte[is.available()]; int read=0;
+      while(read<buf.length){ int r=is.read(buf,read,buf.length-read); if(r<0)break; read+=r; }
+      is.close();
+      String b64=android.util.Base64.encodeToString(buf, android.util.Base64.NO_WRAP);
+      // 配 置 也 随 boot 塞 进 页 面 (base64): 网 页 端 不 依 赖 桥 / 不 依 赖 file:// 跨 域 就 能 拿 到 端 点+key
+      String cfgRaw=KsnConfig.load(ctx);
+      String cfgB64=(cfgRaw!=null&&cfgRaw.length()>2)?android.util.Base64.encodeToString(cfgRaw.getBytes("UTF-8"),android.util.Base64.NO_WRAP):"";
+      Log.i(TAG,"INJECT boot built appjs len="+buf.length+" b64="+b64.length()+" cfgB64="+cfgB64.length());
+      return "window.__KSN_CFG_B64='"+cfgB64+"';(function(){if(window.__KSN_INJ)return 'dup';window.__KSN_INJ=1;var b='"+b64+"';b=b.replace(/=+$/,'');var bin=atob(b);var utf=decodeURIComponent(escape(bin));try{eval(utf);return 'ok len='+utf.length;}catch(e){return 'evalerr '+e;}})();";
+    }catch(Throwable t){
+      Log.i(TAG,"INJECT boot build err "+t);
+      return "(function(){if(window.__KSN_INJ)return;window.__KSN_INJ=1;var s=document.createElement('script');s.src='file:///android_asset/app.js';(document.head||document.body).appendChild(s);})()";
+    }
+  }
+  private static WebView find(View v){
+    if(v instanceof WebView) return (WebView)v;
+    if(v instanceof ViewGroup){ ViewGroup g=(ViewGroup)v; for(int i=0;i<g.getChildCount();i++){ WebView w=find(g.getChildAt(i)); if(w!=null)return w; } }
+    return null;
+  }
+  // 池 全 部 webview (学 习通 池 化: 可 见 页 面 可 能 不 是 第 一 个) → 全 挂 桥
+  private static java.util.List<WebView> findAll(View v){
+    final java.util.List<WebView> out=new java.util.ArrayList<WebView>();
+    findAll(v, out);
+    return out;
+  }
+  private static void findAll(View v, java.util.List<WebView> out){
+    if(v instanceof WebView){ out.add((WebView)v); }
+    if(v instanceof ViewGroup){ ViewGroup g=(ViewGroup)v; for(int i=0;i<g.getChildCount();i++){ findAll(g.getChildAt(i), out); } }
+  }
+  // 单 个 webview 的 挂 桥/注 入/自 救 (3s 循 环 对 池 里 每 一 个 都 跑; 守 卫 去 重)
+  private static void processWebView(WebView wv, Context ctx, String boot, int n){
+    try{
+      String u=wv.getUrl();
+      if(u==null || !u.startsWith("http")) return;
+      if(n==0) Log.i(TAG,"INJECT wv found url="+u);
+      try{ wv.getSettings().setJavaScriptEnabled(true); wv.getSettings().setAllowFileAccess(true);
+        try{ wv.getSettings().setAllowFileAccessFromFileURLs(true); }catch(Throwable _){}
+        try{ wv.getSettings().getClass().getMethod("setAllowUniversalFileAccess", boolean.class).invoke(wv.getSettings(), true); }catch(Throwable _){} }catch(Throwable t){}
+      // 桥 名 必 须 唯 一: 学 习通 自 己 的 webview 也 注 册 "androidjsbridge" → 同 名 注 册 被 静 默 忽 略, 改 独 占 名 kaKsnBridge.
+      // sJsAttached 守 卫: 已 注 过 不 重 注; 注 册 失 败 下 tick 自 动 再 试
+      try{ if(!sJsAttached.contains(wv)){ wv.addJavascriptInterface(new KsnBridge(ctx),"kaKsnBridge"); sJsAttached.add(wv); if(n<5) Log.i(TAG,"JSI kaKsnBridge attached "+u.substring(0,Math.min(50,u.length()))); } }catch(Throwable t){ if(n<5) Log.i(TAG,"JSI attach err "+t); }
+      try{ attachWebMsg(wv, ctx); }catch(Throwable t){}      // 二 路 桥 (本 机 无 此 法 时 静 默 跳 过)
+      try{ ensurePageBridge(wv); }catch(Throwable t){}         // 接 桥: 桥 在 就 不 刷 (不 转 圈); 桥 缺 才 原 地 刷 一 次
+      // 后 台 挂 机 保 活: 每 tick 强 制 一 次 onResume, 学 习通 退 后 台 时 它 会 把 webview 置 paused (JS 挂 起 → 答 题/签 到 停),
+      // 这 里 拉 回 resumed → webview JS 继 续 跑 (配 合 常 驻 服 务 保 进 程 + 唤 起 锁 保 CPU = 后 台 自 动 操 作 不 停)
+      try{ wv.onResume(); }catch(Throwable t){}
+      wv.evaluateJavascript(boot,new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String v){ if(n<3) Log.i(TAG,"INJECT boot -> "+v+" "+(u==null?"":u.substring(0,Math.min(40,u.length())))); }});
+    }catch(Throwable t){ Log.i(TAG,"processWebView err "+t); }
+  }
+  public static class KsnBridge{
+    final Context mCtx;
+    KsnBridge(Context c){ mCtx=c; }
+    // mCtx 偶 为 null (某 webview 注 入 时 ctx 空) → 用 app 级 兜 底, 配 置/通 知/签 到 才 不 会 读 空
+    private Context ctx(){ Context c=(mCtx!=null)?mCtx:KsnInject.appCtx; return c; }
+    @JavascriptInterface
+    public String ksnAnswer(String p){ try{ return KsnAgnes.answer(ctx(), p); }catch(Throwable t){ return "ERR:"+t; } }
+    // 视觉 答题: 题目 文本 + 图片 base64 → 走 visionModel (配置 支持视觉 时); 未 开 视觉 退 文本
+    @JavascriptInterface
+    public String ksnAnswerImage(String p, String imageBase64){ try{ return KsnAgnes.answerImage(ctx(), p, imageBase64); }catch(Throwable t){ return "ERR:"+t; } }
+    // 签到 触发 标志 (设置 页 「立即 签到」 置 1; app.js 跑 完 调 0 清 掉): 写 回 ksn_user.json
+    @JavascriptInterface
+    public void ksnSetSignNow(int v){
+      try{
+        String raw=KsnConfig.load(ctx());
+        org.json.JSONObject o=(raw!=null&&raw.length()>2)?new org.json.JSONObject(raw):new org.json.JSONObject();
+        o.put("signNow", v);
+        KsnConfig.save(ctx(), o.toString());
+        Log.i(TAG,"ksnSetSignNow "+v);
+      }catch(Throwable t){}
+    }
+    // 人脸 签到: 取 已 存 人脸 照 (最 新 一 张) 的 base64 → 页面 自动 上 传. 没 存 返回 ""
+    @JavascriptInterface
+    public String ksnGetFace(){ try{ return com.ka.ksn.KsnFace.getDefaultB64(ctx()); }catch(Throwable t){ return ""; } }
+    // 系统 通知/提醒 (挂 后台 也 收 到): 截止 时间/全部 做完/自动 或 手动 提交/签到 完成/AI 复查
+    @JavascriptInterface
+    public void ksnNotify(String title, String body){ try{ com.ka.ksn.KsnNotify.post(ctx(), title, body); }catch(Throwable t){} }
+    // 手势 签到: 读/写 已 记住 的 手势 轨迹 (JSON 点 列 表) → ksn_user.json.gesture
+    // 签到 码 后 台 获 取/缓 存/自 动 填: 页 面 (老 师 签 到 后 台) 捕 获 到 签 到 码 → 原 生 缓 存 → 学 生 签 到 页 自 动 填
+    @JavascriptInterface
+    public void ksnCacheSignCode(String code, String src){ try{ com.ka.ksn.KsnSign.cacheSignCode(ctx(), code, src); }catch(Throwable t){} }
+    @JavascriptInterface
+    public String ksnLoadSignCode(){ try{ return com.ka.ksn.KsnSign.loadSignCode(ctx()); }catch(Throwable t){ return ""; } }
+    @JavascriptInterface
+    public String ksnSignCodeInfo(){ try{ return com.ka.ksn.KsnSign.signCodeLine(ctx()); }catch(Throwable t){ return ""; } }
+    // 双 桥 实 时 状 态 / 手 动 重 建 (设 置 页 「重 建 桥」 也 直 调 KsnInject.rebuildBridges; 这 里 给 页 面 内 自 救 用)
+    @JavascriptInterface
+    public String ksnBridgeStatus(){ try{ return KsnInject.bridgeStatus(); }catch(Throwable t){ return "ERR:"+t; } }
+    @JavascriptInterface
+    public String ksnRebuildBridge(){ try{ return KsnInject.rebuildBridges(); }catch(Throwable t){ return "ERR:"+t; } }
+    @JavascriptInterface
+    public String ksnGetGesture(){
+      try{ String raw=KsnConfig.load(ctx()); if(raw==null||raw.length()<3) return "";
+        org.json.JSONObject o=new org.json.JSONObject(raw); return o.optString("gesture",""); }catch(Throwable t){ return ""; }
+    }
+    @JavascriptInterface
+    public void ksnSaveGesture(String json){
+      try{ String raw=KsnConfig.load(ctx()); org.json.JSONObject o=(raw!=null&&raw.length()>2)?new org.json.JSONObject(raw):new org.json.JSONObject();
+        o.put("gesture", json==null?"":json); KsnConfig.save(ctx(), o.toString()); Log.i(TAG,"ksnSaveGesture len="+(json==null?0:json.length())); }catch(Throwable t){}
+    }
+    @JavascriptInterface
+    public String ksnCopy(String p){
+      try{
+        android.content.ClipData cd=android.content.ClipData.newPlainText("ksn",p);
+        android.content.ClipboardManager cm=(android.content.ClipboardManager)ctx().getSystemService(Context.CLIPBOARD_SERVICE);
+        if(cm!=null){ cm.setPrimaryClip(cd); return "OK"; }
+      }catch(Throwable t){}
+      return "ERR";
+    }
+    // 爬取到后端: app.js 把 题目+答案 JSON 发过来 → 追加写 应用私有目录 ksn_dump.jsonl, 同时 logcat 出 KSN/DUMP
+    @JavascriptInterface
+    public void ksnDump(String json){
+      try{
+        Log.i(TAG,"DUMP "+json);
+        Context cc=ctx(); if(cc==null) return;
+        File f=new File(cc.getFilesDir(),"ksn_dump.jsonl");
+        BufferedWriter w=new BufferedWriter(new FileWriter(f,true));
+        w.write(json.replace("\n"," ")); w.newLine(); w.flush(); w.close();
+      }catch(Throwable t){ Log.e(TAG,"dump fail "+t); }
+    }
+    // 用户配置 (KSN 面板 保存的 ksn_user.json): 引擎 优先读它 填 API/模型/参数
+    @JavascriptInterface
+    public String ksnLoadConfig(){ try{ return KsnConfig.load(ctx()); }catch(Throwable t){ return ""; } }
+    @JavascriptInterface
+    public void ksnSaveConfig(String json){ try{ KsnConfig.save(ctx(), json); }catch(Throwable t){} }
+    @JavascriptInterface
+    public String ksnDumpTail(String n){ try{ Context cc=ctx(); return cc==null?"":KsnConfig.dumpTail(cc, Integer.parseInt(n==null?"5":n)); }catch(Throwable t){ return ""; } }
+    // 当 前 webview 截 图 (View.draw → PNG base64): 公 式/图 片 题 文 本 读 不 出 → 走 视 觉 兜 底
+    @JavascriptInterface
+    public String ksnShot(){ try{ return KsnInject.shotB64(curActivity!=null?curActivity:KsnInject.appCtx); }catch(Throwable t){ return ""; } }
+    // 后 退 一 层: 交 卷 完 成 自 动 退 出 作 业 webview → 回 学 习通 列 表/上 一 页
+    @JavascriptInterface
+    public void ksnBack(){ try{ KsnInject.backTop(); }catch(Throwable t){} }
+    // ===== KSN 更 新 (关 于 页 面 板): 页 面 下 载 → 分 片 交 原 生 落 盘 → 校 验 → 一 键 安 装 =====
+    @JavascriptInterface
+    public void ksnUpdBegin(String tag, long total){ try{ KsnUpdater.updBegin(ctx(), tag, total); }catch(Throwable t){} }
+    @JavascriptInterface
+    public long ksnUpdChunk(String b64){ try{ return KsnUpdater.updChunk(ctx(), b64); }catch(Throwable t){ return -1; } }
+    @JavascriptInterface
+    public String ksnUpdFinish(){ try{ android.app.Activity a=KsnInject.curActivity!=null?KsnInject.curActivity:(android.app.Activity)ctx(); return KsnUpdater.updFinish(a); }catch(Throwable t){ return "err:"+t; } }
+    @JavascriptInterface
+    public String ksnUpdLatest(){ try{ return KsnUpdater.updLatestInfo(ctx()); }catch(Throwable t){ return ""; } }
+    @JavascriptInterface
+    public void ksnUpdProgress(String info){ try{ KsnNotify.post(ctx(), "KSN 更 新", info); }catch(Throwable t){} }
+  }
+  /** webview 截 图 → PNG base64 (UI 线 程 draw, 等 6s 封 顶). 空 串 = 截 不 到 */
+  public static String shotB64(Context c){
+    final android.app.Activity a=curActivity!=null?curActivity:(c instanceof android.app.Activity?(android.app.Activity)c:null);
+    if(a==null||a.isFinishing()) return "";
+    final WebView wv=find(a.getWindow().getDecorView()); if(wv==null) return "";
+    final String[] out=new String[1]; final java.util.concurrent.CountDownLatch l=new java.util.concurrent.CountDownLatch(1);
+    new Handler(Looper.getMainLooper()).post(new Runnable(){ @Override public void run(){
+      try{
+        int w=Math.max(wv.getWidth(),320), h=Math.max(wv.getHeight(),480);
+        android.graphics.Bitmap b=android.graphics.Bitmap.createBitmap(w,h,android.graphics.Bitmap.Config.ARGB_8888);
+        wv.draw(new android.graphics.Canvas(b));
+        java.io.ByteArrayOutputStream bos=new java.io.ByteArrayOutputStream();
+        b.compress(android.graphics.Bitmap.CompressFormat.PNG,80,bos);
+        out[0]=android.util.Base64.encodeToString(bos.toByteArray(),android.util.Base64.NO_WRAP);
+      }catch(Throwable t){ out[0]=""; }
+      l.countDown();
+    }});
+    try{ l.await(6,java.util.concurrent.TimeUnit.SECONDS); }catch(Throwable t){}
+    Log.i(TAG,"ksnShot b64 len="+(out[0]==null?0:out[0].length()));
+    return out[0]==null?"":out[0];
+  }
+  /** 当 前 顶 部 活 动 后 退 一 层 (onBackPressed; API33+ 弃 用 但 宿主 targetSdk 30 仍 生 效) */
+  public static void backTop(){
+    final android.app.Activity a=curActivity; if(a==null||a.isFinishing()) return;
+    new Handler(Looper.getMainLooper()).post(new Runnable(){ @Override public void run(){
+      try{ a.onBackPressed(); Log.i(TAG,"ksnBack: onBackPressed → 退 回 学 习通 上 一 页"); }
+      catch(Throwable t){ try{ a.finish(); Log.i(TAG,"ksnBack: finish 兜 底 "+t); }catch(Throwable _){} }
+    }});
+  }
+  // ===== 二 路 桥: WebMessageListener (API26+, 页 面 加 载 后 也 能 注 册; JSI 时 序 失 效 时 的 兜 底).
+  //      stub android.jar 缺 这 套 类 → 全 走 反 射 + 动 态 Proxy 实 现 WebMessageListener =====
+  private static final java.util.Set<WebView> sMsgAttached=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<WebView,Boolean>());
+  private static final java.util.Set<WebView> sJsAttached=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<WebView,Boolean>());
+  private static final java.util.Set<WebView> sMsgNoMethod=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<WebView,Boolean>());
+  // 三 路 自 救 (120 语 义 + JSON 修 正 + 限 频 重 试): 每 tick 探 桥。
+  //   桥 在 → 标 sBridgeOk, 永 不 再 刷 (这 就 是 不 转 圈 的 关 键: 接 上 后 不 添 加 任 何 额 外 重 载);
+  //   桥 缺 + 页 面 已 加 载 → 原 地 刷 一 次 接 上, 重 试 到 接 上 为 止 (3s 限 频 防 重 载 风 暴) → 保 证 答 得 上、不 会 断。
+  // 120 老 版 「重 试 到 接 上」 保 了 能 答 题; 以 前 坏 在 JSON 探 错 (桥 在 也 判 没 有 → 连 刷 3 次 = 转 3 圈)。
+  // 这 里 只 把 JSON 探 对 + 加 限 频, 语 义 还 是 120 的: 接 上 就 停, 没 接 上 才 重 试。
+  private static final java.util.Set<WebView> sBridgeOk=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<WebView,Boolean>());
+  private static final java.util.Map<WebView,Long> sBridgeReloadAt=java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<WebView,Long>());
+  private static volatile boolean sPageJsIVisible=false;
+  static void ensurePageBridge(final WebView wv){
+    final String u=wv.getUrl()==null?"":wv.getUrl();
+    if(!u.contains("chaoxing")) return;
+    if(sBridgeOk.contains(wv)) return;          // 桥 已 稳 定 接 上 → 一 点 都 不 碰 (不 转 圈)
+    // 数 字 探 测: 桥 可 见 =2, 页 面 已 加 载 =1, 返 回 0-3. 纯 数 字 回 调 不 带 JSON 引 号,
+    // 避 开 「JSON.stringify 回 调 值 带 引 号 → new JSONArray 解 析 失 败 → 永 远 判 不 出 桥 不 在 → 不 刷 新 → 答 不 了」 的 坑。
+    wv.evaluateJavascript("(function(){var s=0;var b=window.kaKsnBridge;if(b&&(typeof b==='object'||typeof b==='function'))s|=2;if(document.readyState==='complete'||document.readyState==='interactive')s|=1;return s;})()", new android.webkit.ValueCallback<String>(){
+      @Override public void onReceiveValue(String v){
+        if(sBridgeOk.contains(wv)) return;
+        int s=0; try{ s=Integer.parseInt(v==null?"0":v.trim()); }catch(Throwable t){ return; }
+        boolean vis=(s&2)!=0, loaded=(s&1)!=0;
+        sPageJsIVisible=vis;
+        if(vis){ sBridgeOk.add(wv); sBridgeReloadAt.remove(wv); return; }   // 桥 在 → 标 记 已 接, 停 止 刷 新 (不 转 圈)
+        if(!loaded) return;                     // 还 在 加 载 → 下 个 tick 再 看
+        long now=System.currentTimeMillis();
+        Long last=sBridgeReloadAt.get(wv);
+        if(last==null || now-last>=3000){        // 3s 限 频: 桥 缺 且 页 面 已 加 载 → 刷 新 重 连, 重 试 到 接 上 为 止
+          sBridgeReloadAt.put(wv,now);
+          Log.i(TAG,"接 桥: 桥 缺 → 原 地 刷 新 接 上 (3s 限 频) "+u.substring(0,Math.min(60,u.length())));
+          try{ wv.reload(); }catch(Throwable t2){ try{ wv.loadUrl(u); }catch(Throwable _){} }
+        }
+      }});
+  }
+  // 设 置 页 「重 建 双 桥」 手 动 触 发: 清 掉 已 接 标 记, 允 许 重 新 走 接 桥 流 程
+  static void allowReReload(WebView wv){ sBridgeOk.remove(wv); sBridgeReloadAt.remove(wv); }
+  // 桥 状 态 实 时 行 (设 置 页 轮 询 显 示): 全 池 统 计 (学 习通 webview 池 化, 不 能 只 看 第 一 个)
+  public static String bridgeStatus(){
+    int total=0,http=0,jsi=0;
+    android.app.Activity a=curActivity;
+    if(a!=null){
+      try{ View d=a.getWindow().getDecorView();
+        for(WebView wv:findAll(d)){ total++; String u=wv.getUrl()==null?"":wv.getUrl();
+          if(u.startsWith("http"))http++; if(sJsAttached.contains(wv))jsi++; } }catch(Throwable t){}
+    }
+    return "池 "+total+" http "+http+" jsi "+jsi+" msg "+sMsgAttached.size()+" pg="+(sPageJsIVisible?"桥 在":"桥 断");
+  }
+  private static WebView curWebView(){
+    android.app.Activity a=curActivity; if(a==null) return null;
+    try{ View d=a.getWindow().getDecorView(); return find(d); }catch(Throwable t){ return null; }
+  }
+  // 手 动/自 动 重 建 双 桥 (设 置 页 「重 建 桥」 按 钮, 以 及 3s 循 环 失 败 后 自 救):
+  //   强 重 注 JSI + 清 掉 msg 守 卫 重 注 WebMessageListener + 页 面 内 调 __ksnBridgeRebind 重 绑 JS BRIDGE
+  public static String rebuildBridges(){
+    android.app.Activity a=curActivity; if(a==null) return "无 活 动 Activity";
+    View d;
+    try{ d=a.getWindow().getDecorView(); }catch(Throwable t){ return "读 不 到 视 图 树"; }
+    java.util.List<WebView> wvs=findAll(d);
+    int j=0,m=0,http=0;
+    Context cx=appCtx!=null?appCtx:a;
+    for(WebView wv:wvs){
+      String u=wv.getUrl()==null?"":wv.getUrl(); if(!u.startsWith("http")) continue;
+      http++;
+      try{ sJsAttached.remove(wv); wv.addJavascriptInterface(new KsnBridge(cx),"kaKsnBridge"); sJsAttached.add(wv); j++; }catch(Throwable t){}
+      sMsgAttached.remove(wv); sMsgNoMethod.remove(wv);
+      try{ attachWebMsgTry(wv, cx, 0); if(sMsgAttached.contains(wv)) m++; }catch(Throwable t){}
+      try{ wv.evaluateJavascript("try{window.__ksnBridgeRebind&&window.__ksnBridgeRebind();}catch(e){}", null); }catch(Throwable t){}
+      allowReReload(wv); try{ ensurePageBridge(wv); }catch(Throwable t){}   // 手 动 重 建: 允 许 再 走 一 次 接 桥 刷 新
+    }
+    return "重 建 (全 池 "+wvs.size()+" 个 webview, http "+http+"): jsi="+(j>0?"ok":"fail")+" msg="+(m>0?"ok":"(此 机 无 二 路, 靠 JSI)")
+        +" pg="+(sPageJsIVisible?"桥 在":"将 自 动 刷 新 接 桥");
+  }
+  // 注 册 失 败 不 是 终 局: 3s 循 环 每 tick 会 再 调 attachWebMsg (未 附 上 才 试) + 这 里 另 排 postDelayed 重 试 → 永 不 挂
+  private static void attachWebMsg(WebView wv, final Context ctx){
+    if(sMsgAttached.contains(wv)||sMsgNoMethod.contains(wv)) return;
+    attachWebMsgTry(wv, ctx, 0);
+  }
+  private static void attachWebMsgTry(final WebView wv, final Context ctx, final int n){
+    try{
+      if(android.os.Build.VERSION.SDK_INT<26) return;
+      // 不 用 Class.forName 猜 接 口 名 (VIVO ROM 上 偶 发 CNFE 直 接 挂 死 二 路 桥) →
+      // 从 WebView.addWebMessageListener 的 方 法 签 名 上 读 它 真 实 期 望 的 WebMessageListener Class (100% 可 用)
+      java.lang.reflect.Method addM=null; Class<?> wlIface=null;
+      for(java.lang.reflect.Method m:wv.getClass().getMethods()){
+        if("addWebMessageListener".equals(m.getName()) && m.getParameterTypes().length==4){ addM=m; wlIface=m.getParameterTypes()[3]; break; }
+      }
+      if(addM==null){ sMsgNoMethod.add(wv); if(n==0) Log.i(TAG,"attachWebMsg: 无 addWebMessageListener (此 机 二 路 桥 不 可 用) → 靠 JSI+三 路 自 救"); return; }
+      Class<?> cbIface=null;
+      for(java.lang.reflect.Method m:wlIface.getMethods()){
+        if("onMessage".equals(m.getName()) && m.getParameterTypes().length==3){ cbIface=m.getParameterTypes()[2]; break; }
+      }
+      ClassLoader cl=wlIface.getClassLoader();
+      if(cl==null) cl=KsnInject.class.getClassLoader();
+      final Class<?> cbIfaceF=cbIface;
+      Object proxy=java.lang.reflect.Proxy.newProxyInstance(cl, new Class[]{wlIface},
+        new java.lang.reflect.InvocationHandler(){
+          @Override public Object invoke(Object p, java.lang.reflect.Method m, Object[] args){
+            if("onMessage".equals(m.getName())){
+              String data=(args!=null&&args.length>1&&args[1]instanceof String)?(String)args[1]:"";
+              final Object cb=(args!=null&&args.length>2)?args[2]:null;
+              Thread th=new Thread(new Runnable(){ @Override public void run(){
+                String c="",a="",b="";
+                try{ JSONObject m2=new JSONObject(data==null?"{}":data); c=m2.optString("c",""); a=m2.optString("a",""); b=m2.optString("b",""); }catch(Throwable t){}
+                String ret="";
+                switch(c){
+                  case "ans":    ret=KsnAgnes.answer(ctx, a); break;
+                  case "ansimg": ret=KsnAgnes.answerImage(ctx, a, b); break;
+                  case "shot":   ret=KsnInject.shotB64(ctx); break;
+                  case "cfg":    ret=KsnConfig.load(ctx); break;
+                  case "savecfg": KsnConfig.save(ctx, a); ret="ok"; break;
+                  case "back":   KsnInject.backTop(); ret="ok"; break;
+                  case "face":   ret=com.ka.ksn.KsnFace.getDefaultB64(ctx); break;
+                  case "dump":   new KsnBridge(ctx).ksnDump(a); ret="ok"; break;
+                  case "notify": KsnNotify.post(ctx, a, b); ret="ok"; break;
+                  case "updbegin": KsnUpdater.updBegin(ctx, a, b==null?0:Long.parseLong(b)); ret="ok"; break;
+                  case "updchunk": { long w=KsnUpdater.updChunk(ctx, a); ret=String.valueOf(w); break; }
+                  case "updfinish": { android.app.Activity fa=KsnInject.curActivity!=null?KsnInject.curActivity:null; ret=KsnUpdater.updFinish(fa!=null?fa:(android.app.Activity)ctx); break; }
+                  case "updlatest": ret=KsnUpdater.updLatestInfo(ctx); break;
+                  case "bridge": ret=KsnInject.bridgeStatus(); break;
+                  case "rebuild": ret=KsnInject.rebuildBridges(); break;
+                  default: ret=""; break;
+                }
+                try{
+                  JSONObject o=new JSONObject(); o.put("c",c); o.put("r",ret==null?"":ret);
+                  String js=o.toString();
+                  if(cb!=null && cbIfaceF!=null){
+                    try{ cbIfaceF.getMethod("reply", String.class).invoke(cb, js); }
+                    catch(Throwable t){ Log.i(TAG,"wml reply err "+t); }
+                  }
+                }catch(Throwable t){ Log.i(TAG,"msg reply err "+t); }
+              }});
+              th.start();
+              return null;
+            }
+            if("hashCode".equals(m.getName())) return System.identityHashCode(p);
+            if("equals".equals(m.getName())) return p==(args!=null?args[0]:null);
+            if("toString".equals(m.getName())) return "KsnWML";
+            return null;
+          }});
+      addM.invoke(wv, "ksnmsg", null, false, proxy);
+      sMsgAttached.add(wv);
+      Log.i(TAG,"ksnmsg 二 路 桥 "+(n>0?("第 "+(n+1)+" 次 重 建 成 功"):"注 册 成 功 (签 名 探 测 · "+wlIface.getName()+")"));
+    }catch(Throwable t){
+      Log.i(TAG,"attachWebMsg try#"+(n+1)+" err "+t);
+      // 挂 了 不 放 过: 2s 后 自 动 再 试 (最 多 5 次); 3s 循 环 每 tick 也 会 补 试 → 桥 掉 了 自 己 长 回 来
+      if(n<4){
+        final int nn=n+1;
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable(){
+          @Override public void run(){ if(!sMsgAttached.contains(wv)) attachWebMsgTry(wv, ctx, nn); } }, 2000);
+      }
+    }
+  }
+}
