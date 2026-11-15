@@ -35,7 +35,7 @@
 
 <div align="center">
 
-[📖 简介](#-简介) · [✨ 功能](#-功能特性) · [🚀 安装](#-安装) · [⚙️ 配置](#-配置你自己的-ai) · [🏗️ 架构](#-架构总览) · [🔬 实现细节](#-实现细节源码级) · [📦 版本](#-版本与更新) · [❓ FAQ](#-常见问题) · [⚠️ 声明](#-免责声明) · [↑ 顶部](#)
+[📖 简介](#-简介) · [✨ 功能](#-功能特性) · [🚀 安装](#-安装) · [⚙️ 配置](#-配置你自己的-ai) · [🏗️ 架构](#-架构总览) · [📂 源码](#-源码结构) · [🔬 实现细节](#-实现细节源码级) · [📦 版本](#-版本与更新) · [❓ FAQ](#-常见问题) · [⚠️ 声明](#-免责声明) · [↑ 顶部](#)
 
 </div>
 
@@ -118,6 +118,26 @@ graph TD
   G -->|60s 循环| H[自动签到 / 签到提醒]
   I[GitHub 自更新器] -->|直连优先 + 备用源 + FileProvider| J[系统安装器]
 ```
+
+---
+
+## 📂 源码结构
+
+```text
+src/com/ka/ksn/           引擎源码 (15 个 .java)
+  KsnInject               进程内注入 + WebView JSI/WebMsg 双桥 + 位掩码探针接桥
+  KsnAgnes                AI 配置 / 答题编排 (题目 → 答案 → 回填 → 提交)
+  KsnSign / KsnSignPage   自动签到 / 签到页手势·滑块代画
+  KsnMonitorService       前台服务 + CPU 唤醒锁 + 后台保活 + 签到循环
+  KsnUpdater              GitHub 自更新 (直连优先下载 + 备用源 + FileProvider 安装)
+  KsnSettingsActivity / KsnPanel / KsnGlassDock   设置 / 面板 / 液态玻璃 UI
+  KsnOnboard              首次引导
+  ...
+src/assets/app.js         答题引擎脚本 (WebView 注入, 题目识别 / 回填 / 下一题)
+docs/ANALYSIS.md          逆向分析笔记 (学习通 签到 / 考试 协议 + 脱控点)
+```
+
+> 引擎 dex / 原生库 / 构建产物**不入库**（体积大、含逆向产物），仅源码与文档公开；APK 走 [Releases](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/releases)。
 
 ---
 
