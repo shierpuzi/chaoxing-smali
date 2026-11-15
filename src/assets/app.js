@@ -239,6 +239,11 @@
     ksnLastAnswerValid=false; return "无答案";
   }
 
+  // 异 步 桥 回 调: 后 台 (Java) 算 完 AI → evaluateJavascript("__ksnNativeAnswer(id,res)") → 这 里 收 到 后 执 行 存 住 的 回 调.
+  // 目 的: ksnAnswer 改 异 步 后 不 阻 塞 JS 主 线 程 (点 题 不 死 机).
+  window.__ksnNativeCb=null;
+  window.__ksnNativeAnswer=function(id, res){ if(window.__ksnNativeCb){ var cb=window.__ksnNativeCb; window.__ksnNativeCb=null; try{ cb(res); }catch(_){} } };
+
   window.__ksnAutoFill=function(answers){
     try{
       answers=(answers||[]).filter(function(a){ var v=(a&&a.value==null?"":""+(a.value));
@@ -256,7 +261,7 @@
         // 填空/简答: 无 选项 → 找 输入 框 填入 AI 答案
         var fv=""; for(var fxx=0;fxx<answers.length;fxx++){ fv+=" "+(answers[fxx]&&answers[fxx].value==null?"":answers[fxx].value); }
         fv=fv.trim().replace(/^[A-Z]{1,3}[\s、,，.]*|^[0-9]+[\s、,，.]/,""); // 去 可能 的 题号/字母 前缀
-        var ta=document.querySelector('input[type=text],textarea,[contenteditable="true"],.edui-textarea,[class*=answer-input],[class*=fill]');
+        var ta=document.querySelector('input[type=text],input:not([type]),textarea,[contenteditable="true"],.edui-textarea,[class*=answer-input],[class*=fill],[class*=blank],[class*=kong]');
         if(ta && fv.length && fv.length<400){ setNativeValue(ta, fv); }
       }
       var items=Array.prototype.slice.call(document.querySelectorAll(".question-item,.exam-question,li.question,[data-type]"));
@@ -269,8 +274,12 @@
         var opts=Array.prototype.slice.call(items[i].querySelectorAll(".option-list li,.answer-item,li[class*=option],.option,.el-radio,.el-checkbox"));
         var isEssay=/简答|论述|名词|填空/i.test(dt) || (opts.length===0 && val.length>8);
         if(isEssay){
-          var ta=items[i].querySelector("textarea,[contenteditable=true],input[type=text],.edui-textarea,[class*=answer]");
-          if(ta)setNativeValue(ta,val);
+          // 填 空/简 答: 加 宽 输 入 框 匹 配 (题 内 联 input / contenteditable / 多 空), 多 空 按 空 格 拆 分 填
+          var tas=items[i].querySelectorAll('textarea,[contenteditable=true],input[type=text],input:not([type]),.edui-textarea,[class*=answer],[class*=fill],[class*=blank],[class*=kong]');
+          if(tas && tas.length){
+            if(val.indexOf(" ")>=0 && tas.length>1){ var parts=val.split(/\s+/); for(var bi=0;bi<tas.length&&bi<parts.length;bi++) setNativeValue(tas[bi], parts[bi]); }
+            else { setNativeValue(tas[0], val); }
+          }
           continue;
         }
         // 判 断 题: 值 是 对/错 (或 正 确/错 误/√/×) → 点 对 应 的 对 或 错 选 项 (不 走 字 母 匹 配, 免 跳 过)
@@ -368,8 +377,13 @@
           finished();
           ksnChainNext();   // 即 时 串 联: 0.6s 后 翻 页 + 1s 补 扫 答 (末 题 0.8s 链 式 交 卷)
         };
+        if(typeof r==="string" && r.indexOf("PENDING:")===0){
+          window.__ksnNativeCb=handle;   // 等 后 台 回 调 __ksnNativeAnswer(id,res); JS 主 线 程 立 刻 空 闲 → 点 题 不 死 机
+          setTimeout(function(){ if(window.__ksnNativeCb===handle){ window.__ksnNativeCb=null; setMsg("AI 未 及 时 回 调 (页 面/桥 丢 了), 可 重 试"); finished(); } }, 95000);
+          return;
+        }
         if(r && typeof r.then==="function"){ r.then(handle); }   // 二 路 桥 异 步
-        else { handle(r); return; }                              // JSI 同 步
+        else { handle(r); return; }                              // 老 版 桥 同 步
       }catch(e){ setMsg("native error:"+e); }
     }
     loadCfg(function(cfg){
