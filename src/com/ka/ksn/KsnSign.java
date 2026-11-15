@@ -388,11 +388,6 @@ public class KsnSign {
   }
   private static String urlenc(String s){ try{ return java.net.URLEncoder.encode(s==null?"":s,"UTF-8"); }catch(Throwable t){ return ""; } }
 
-  // ---------- 公 共 桥 (供 KsnVideo 等 其 他 类 复 用 学 通 cookie/HTTP) ----------
-  public static String httpPub(Context ctx, String method, String url, String form, String cookie){ return http(ctx,method,url,form,cookie); }
-  public static String ckPub(Context ctx){ return cookieHeader(ctx); }
-  public static String base(){ return BASE; }
-
   /** 二 维 码 签 到: refreshQRCode 拿 enc (签 到 码 只 存 在 二 维 码 里, 不 知 码 也 能 刷 新 取 回). 失 败 返 "" */
   public static String qrEnc(Context ctx, long activePrimaryId){
     try{
@@ -406,13 +401,35 @@ public class KsnSign {
   }
 
   /** 拍 照 签 到 (超 星 云 盘): 拿 token; 完 整 多 部 件 上 传 需 真 机 确 认 字 段, 这 里 做 到 token + 骨 架, 不 伪 装 成 功 */
+  /** 拍 照 签 到: 超 星 云 盘 上 传 → objectId. token 接 口 返 JSON { "_token":... }, 必 须 取 _token 字 段 (不 是 整 串). */
   public static String uploadPhoto(Context ctx, byte[] photo){
     try{
-      String tok=http(ctx,"GET","https://pan-yz.chaoxing.com/api/token/uservalid",null,cookieHeader(ctx));
-      String token=tok==null?"":tok.trim();
-      if(token.length()==0){ Log.i(TAG,"uploadPhoto 无 token"); return ""; }
-      Log.i(TAG,"uploadPhoto token len="+token.length()+" bytes="+(photo==null?0:photo.length)+" (多 部 件 上 传 字 段 待 真 机 确 认)");
-      return token;   // 先 交 回 token; 真 正 objectId 上 传 需 探 测 字 段 后 补
+      String ck=cookieHeader(ctx);
+      String raw=http(ctx,"GET","https://pan-yz.chaoxing.com/api/token/uservalid",null,ck);
+      String token="";
+      try{ token=new JSONObject(raw).optString("_token",""); if(token.length()==0) token=raw==null?"":raw.trim().replace("\"",""); }catch(Throwable t){ token=""; }
+      if(token.length()==0){ Log.i(TAG,"uploadPhoto 无 _token"); return ""; }
+      long uid=sessionUid(); if(uid<0) uid=0;
+      String boundary="----ksn"+System.currentTimeMillis();
+      HttpURLConnection c=(HttpURLConnection)new URL("https://pan-yz.chaoxing.com/upload?_from=mobilelearn&_token="+urlenc(token)).openConnection();
+      c.setDoOutput(true); c.setRequestMethod("POST"); c.setRequestProperty("User-Agent",UA);
+      c.setRequestProperty("Content-Type","multipart/form-data; boundary="+boundary);
+      if(ck.length()>0) c.setRequestProperty("Cookie",ck);
+      c.setConnectTimeout(20000); c.setReadTimeout(60000);
+      OutputStream os=c.getOutputStream();
+      os.write(("--"+boundary+"\r\n").getBytes("UTF-8"));
+      os.write(("Content-Disposition: form-data; name=\"file\"; filename=\"1.png\"\r\n").getBytes("UTF-8"));
+      os.write("Content-Type: image/png\r\n\r\n".getBytes("UTF-8"));
+      os.write(photo);
+      os.write(("\r\n--"+boundary+"\r\nContent-Disposition: form-data; name=\"puid\"\r\n\r\n"+uid+"\r\n").getBytes("UTF-8"));
+      os.write(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"_token\"\r\n\r\n"+token+"\r\n--"+boundary+"--\r\n").getBytes("UTF-8"));
+      os.flush(); os.close();
+      int code=c.getResponseCode();
+      InputStream is=(code>=200&&code<300)?c.getInputStream():c.getErrorStream();
+      String resp=readAll(is); c.disconnect();
+      String oid=""; try{ oid=new JSONObject(resp).optString("objectId",""); }catch(Throwable t){}
+      Log.i(TAG,"uploadPhoto code="+code+" bytes="+(photo==null?0:photo.length)+" objectId="+(oid.length()>0?"有":"无"));
+      return oid;
     }catch(Throwable t){ Log.i(TAG,"uploadPhoto err "+t); return ""; }
   }
 
