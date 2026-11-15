@@ -139,7 +139,7 @@ public class KsnInject {
         try{ wv.getSettings().getClass().getMethod("setAllowUniversalFileAccess", boolean.class).invoke(wv.getSettings(), true); }catch(Throwable _){} }catch(Throwable t){}
       // 桥 名 必 须 唯 一: 学 习通 自 己 的 webview 也 注 册 "androidjsbridge" → 同 名 注 册 被 静 默 忽 略, 改 独 占 名 kaKsnBridge.
       // sJsAttached 守 卫: 已 注 过 不 重 注; 注 册 失 败 下 tick 自 动 再 试
-      try{ if(!sJsAttached.contains(wv)){ wv.addJavascriptInterface(new KsnBridge(ctx),"kaKsnBridge"); sJsAttached.add(wv); if(n<5) Log.i(TAG,"JSI kaKsnBridge attached "+u.substring(0,Math.min(50,u.length()))); } }catch(Throwable t){ if(n<5) Log.i(TAG,"JSI attach err "+t); }
+      try{ if(!sJsAttached.contains(wv)){ wv.addJavascriptInterface(new KsnBridge(ctx, wv),"kaKsnBridge"); sJsAttached.add(wv); if(n<5) Log.i(TAG,"JSI kaKsnBridge attached "+u.substring(0,Math.min(50,u.length()))); } }catch(Throwable t){ if(n<5) Log.i(TAG,"JSI attach err "+t); }
       try{ attachWebMsg(wv, ctx); }catch(Throwable t){}      // 二 路 桥 (本 机 无 此 法 时 静 默 跳 过)
       try{ ensurePageBridge(wv); }catch(Throwable t){}         // 接 桥: 桥 在 就 不 刷 (不 转 圈); 桥 缺 才 原 地 刷 一 次
       // 后 台 挂 机 保 活: 每 tick 强 制 一 次 onResume, 学 习通 退 后 台 时 它 会 把 webview 置 paused (JS 挂 起 → 答 题/签 到 停),
@@ -150,14 +150,45 @@ public class KsnInject {
   }
   public static class KsnBridge{
     final Context mCtx;
-    KsnBridge(Context c){ mCtx=c; }
+    final android.webkit.WebView mWv;   // 回 调 用: 后 台 算 完 用 evaluateJavascript 把 结 果 送 回 JS
+    KsnBridge(Context c, android.webkit.WebView wv){ mCtx=c; mWv=wv; }
+    KsnBridge(Context c){ mCtx=c; mWv=null; }
     // mCtx 偶 为 null (某 webview 注 入 时 ctx 空) → 用 app 级 兜 底, 配 置/通 知/签 到 才 不 会 读 空
     private Context ctx(){ Context c=(mCtx!=null)?mCtx:KsnInject.appCtx; return c; }
+    /** 异 步 回 调 JS: 把 res 用 base64 包 装 (免 转 义 坑), 后台 线 程 里 evaluateJavascript 送 回 */
+    private void cbAnswer(final long id, final String res){
+      if(mWv==null) return;
+      try{
+        byte[] raw=(res==null?"":res).getBytes("UTF-8");
+        String b64=android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP);
+        String js="(function(){try{ if(window.__ksnNativeAnswer){ var s=atob(\""+b64+"\"); var u=new Uint8Array(s.length); for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i); var r=new TextDecoder('utf-8').decode(u); window.__ksnNativeAnswer("+id+", r); } }catch(e){} })()";
+        mWv.evaluateJavascript(js, null);
+      }catch(Throwable t){ Log.i(TAG,"cbAnswer err "+t); }
+    }
+    // 答 题: 后 台 线 程 跑 AI (HTTP 可 达 60s), 结 果 异 步 回 调 → JS 主 线 程 不 阻 塞, 点 题 不 死 机
     @JavascriptInterface
-    public String ksnAnswer(String p){ try{ return KsnAgnes.answer(ctx(), p); }catch(Throwable t){ return "ERR:"+t; } }
-    // 视觉 答题: 题目 文本 + 图片 base64 → 走 visionModel (配置 支持视觉 时); 未 开 视觉 退 文本
+    public String ksnAnswer(String p){
+      final String fp=(p==null?"":p);
+      final long id=System.nanoTime()%100000000L;
+      new Thread(new Runnable(){ public void run(){
+        String res;
+        try{ res=KsnAgnes.answer(ctx(), fp); }catch(Throwable t){ res="ERR:"+t; }
+        cbAnswer(id, res);
+      }}).start();
+      return "PENDING:"+id;   // JS 侧 看 到 PENDING → 等 __ksnNativeAnswer(id, res) 回 调
+    }
+    // 视觉 答题: 题目 文本 + 图片 base64 → 走 visionModel (配置 支持视觉 时); 未 开 视觉 退 文本. 同 样 异 步
     @JavascriptInterface
-    public String ksnAnswerImage(String p, String imageBase64){ try{ return KsnAgnes.answerImage(ctx(), p, imageBase64); }catch(Throwable t){ return "ERR:"+t; } }
+    public String ksnAnswerImage(String p, String imageBase64){
+      final String fp=(p==null?"":p); final String fimg=(imageBase64==null?"":imageBase64);
+      final long id=System.nanoTime()%100000000L;
+      new Thread(new Runnable(){ public void run(){
+        String res;
+        try{ res=KsnAgnes.answerImage(ctx(), fp, fimg); }catch(Throwable t){ res="ERR:"+t; }
+        cbAnswer(id, res);
+      }}).start();
+      return "PENDING:"+id;
+    }
     // 签到 触发 标志 (设置 页 「立即 签到」 置 1; app.js 跑 完 调 0 清 掉): 写 回 ksn_user.json
     @JavascriptInterface
     public void ksnSetSignNow(int v){
@@ -337,7 +368,7 @@ public class KsnInject {
     for(WebView wv:wvs){
       String u=wv.getUrl()==null?"":wv.getUrl(); if(!u.startsWith("http")) continue;
       http++;
-      try{ sJsAttached.remove(wv); wv.addJavascriptInterface(new KsnBridge(cx),"kaKsnBridge"); sJsAttached.add(wv); j++; }catch(Throwable t){}
+      try{ sJsAttached.remove(wv); wv.addJavascriptInterface(new KsnBridge(cx, wv),"kaKsnBridge"); sJsAttached.add(wv); j++; }catch(Throwable t){}
       sMsgAttached.remove(wv); sMsgNoMethod.remove(wv);
       try{ attachWebMsgTry(wv, cx, 0); if(sMsgAttached.contains(wv)) m++; }catch(Throwable t){}
       try{ wv.evaluateJavascript("try{window.__ksnBridgeRebind&&window.__ksnBridgeRebind();}catch(e){}", null); }catch(Throwable t){}
