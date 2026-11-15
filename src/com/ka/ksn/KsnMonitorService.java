@@ -21,7 +21,6 @@ public class KsnMonitorService extends Service {
   public static final String ACT_KEEPALIVE="com.ka.ksn.KEEPALIVE";
   private PowerManager.WakeLock wakeLock=null;
   private Thread signLoopThread=null; private volatile boolean signLooping=false;
-  private volatile boolean videoSweepRunning=false; private volatile long videoSweepAt=0, lastAuditAt=0;
   private volatile long lastSignWarnAt=0;   // 签 到 失 败/待 处 理 提 醒 限 频 (防 每 60s 刷 屏)
 
   public void onCreate(){
@@ -79,24 +78,6 @@ public class KsnMonitorService extends Service {
           com.ka.ksn.KsnSign.launchSignPage(KsnMonitorService.this);
           // 签 退 (开 了 就 每 轮 试, signOut 内 部 无 可 签 退 活 动 就 直 接 返 回, 不 刷 屏)
           if(c.signOut){ try{ Log.i(TAG,"bg signOut → "+com.ka.ksn.KsnSign.signOut(KsnMonitorService.this)); }catch(Throwable so){} }
-          // 课 程 审 计 (开 了 + 1 小 时 一 次): 汇 总 各 课 还 差 什 么
-          if(c.videoAudit && System.currentTimeMillis()-lastAuditAt>3600000){ lastAuditAt=System.currentTimeMillis();
-            try{ com.ka.ksn.KsnNotify.post(KsnMonitorService.this,"KSN 课 程 审 计", com.ka.ksn.KsnVideo.audit(KsnMonitorService.this)); }catch(Throwable au){} }
-          // 视 频 刷 课 (开 了 + 30 分 钟 一 次 + 防 并 行): 后 台 线 程 逐 课 逐 视 频 报 心 跳 到 末 尾
-          if(c.autoVideo && !videoSweepRunning && System.currentTimeMillis()-videoSweepAt>1800000){
-            videoSweepRunning=true; videoSweepAt=System.currentTimeMillis();
-            final com.ka.ksn.KsnAgnes.Cfg vc=c;
-            new Thread(new Runnable(){ @Override public void run(){
-              try{
-                java.util.List<com.ka.ksn.KsnVideo.Course> cs=com.ka.ksn.KsnVideo.listCourses(KsnMonitorService.this);
-                StringBuilder rep=new StringBuilder();
-                for(int k=0;k<cs.size();k++){ com.ka.ksn.KsnVideo.Course cc=cs.get(k); rep.append(cc.name).append(": ").append(com.ka.ksn.KsnVideo.run(KsnMonitorService.this, vc, cc)).append("\n"); }
-                Log.i(TAG,"bg 视 频 刷 课 → "+rep);
-                com.ka.ksn.KsnNotify.post(KsnMonitorService.this,"KSN 视 频 刷 课", rep.length()>0?rep.toString():"无 视 频 任 务 点");
-              }catch(Throwable t){ Log.i(TAG,"bg 视 频 刷 课 err "+t); }
-              finally{ videoSweepRunning=false; }
-            }}).start();
-          }
         }catch(Throwable t){ Log.i(TAG,"bg signAll err "+t); }
       }
     }});
