@@ -366,10 +366,15 @@ ART 对 dex 内部类引用走的是**定义它的加载器**。必须让那个 
 
 - **获取最新**：[Releases（保留历史版本）](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/releases/latest)
 - **App 内更新**：「关于 → 检出」自动拉取最新、对比本机版本、一键下载 + 安装。
-- 版本号形如 `6.7.2.171`（`versionCode` 递增），更新器按数字段比较。
+- 版本号形如 `6.7.2.172`（`versionCode` 递增），更新器按数字段比较。
 
 <details>
 <summary>📜 更新日志（近期）</summary>
+
+### 6.7.2.172
+- **判 断 题/简 答 题 修 复**：简 答 长 段 落 (>400 字) 以 前 被 跳 过 不 填，现 富 文 本 编 辑 器 (textarea/contenteditable/.edui) 整 段 填；
+  修 「填 到 外 层 容 器 不 填 内 层」；判 断 题 自 定 义 图 标 (√/×) 新 增 精 确 文 本 兜 底 点 中。15 种 题 面 jsdom 全 验。
+- 若 仍 填 不 上: 开 一 道 看 logcat `blankdom`/`quzdom` 发 我 → 下 版 写 死 selector。保 留 164–171 全 部。
 
 ### 6.7.2.171
 - **联 网 搜 索**：新 开 关 「联 网 搜 索」，开 则 答 题 让 模 型 搜 网 佐 证（提 高 时 事/数 据 题 正 确 率）；
