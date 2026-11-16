@@ -366,10 +366,15 @@ ART 对 dex 内部类引用走的是**定义它的加载器**。必须让那个 
 
 - **获取最新**：[Releases（保留历史版本）](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/releases/latest)
 - **App 内更新**：「关于 → 检出」自动拉取最新、对比本机版本、一键下载 + 安装。
-- 版本号形如 `6.7.2.166`（`versionCode` 递增），更新器按数字段比较。
+- 版本号形如 `6.7.2.167`（`versionCode` 递增），更新器按数字段比较。
 
 <details>
 <summary>📜 更新日志（近期）</summary>
+
+### 6.7.2.167
+- **填空补编辑器型**：填空答案现在也填进 `textarea` / `contenteditable` 富文本编辑器（学习通部分填空用的是可编辑 div，旧版只认普通 `input` 填不进）；`setNativeValue` 统一触发 `input`+`change` 事件，交卷前不丢值。
+- **判断/填空 全形状自验**：本地用 jsdom 把已实现的 9 种题面逐一跑通（判断 orichoice/√×按钮/radio、填空 单框/双框/textarea/contenteditable），确认不空翻不跳题。
+- 在 164–166 之上（总停用、消息不同步、判断 radio、DOM 自诊、题库、动态签到码、定位真 GPS 回退 全部保留）。
 
 ### 6.7.2.166
 - **判断题**：补上 radio/checkbox 型（学习通有时对/错是两个 radio，之前点不中会跳过）；填空题填可见输入并触发提交。
