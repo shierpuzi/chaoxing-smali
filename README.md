@@ -366,10 +366,16 @@ ART 对 dex 内部类引用走的是**定义它的加载器**。必须让那个 
 
 - **获取最新**：[Releases（保留历史版本）](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/releases/latest)
 - **App 内更新**：「关于 → 检出」自动拉取最新、对比本机版本、一键下载 + 安装。
-- 版本号形如 `6.7.2.167`（`versionCode` 递增），更新器按数字段比较。
+- 版本号形如 `6.7.2.168`（`versionCode` 递增），更新器按数字段比较。
 
 <details>
 <summary>📜 更新日志（近期）</summary>
+
+### 6.7.2.168
+- **题库 任 意 可 插**：题 库 端 点 不 再 绑 死 学 习 通，学 习 通/自 建/第 三 方 题 库 接 口 都 可 填；
+  新 增 **POST(JSON)** 请 求 方 式（很 多 自 建/第 三 方 题 库 只 收 POST）：设 置 开 关 「题 库 用 POST(JSON body)」，开 则 发
+  `POST {question,type,token}` + `Bearer <key>`，不 开 维 持 默 认 GET；测 试 连 接 按 钮 同 步 走 你 选 的 方 式。
+- 题 库 token 只 存 本 机，APK 不 预 置 凭 据；保 留 164–167 全 部（总 停 用/消 息/判 断 radio/填 空 编 辑 器 型/动 态 签 到 码/定 位 真 GPS）。
 
 ### 6.7.2.167
 - **填空补编辑器型**：填空答案现在也填进 `textarea` / `contenteditable` 富文本编辑器（学习通部分填空用的是可编辑 div，旧版只认普通 `input` 填不进）；`setNativeValue` 统一触发 `input`+`change` 事件，交卷前不丢值。
