@@ -118,6 +118,43 @@ public class KsnSettingsActivity extends Activity {
         addButton(mcard,"获取 模型 列表 → 选 一 个", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("模型列表", new ProbeTask(){ @Override public String run(){ return KsnAgnes.listModels(KsnSettingsActivity.this); } }, true, false); } });
         addButton(mcard,"获取 该 模型 支持 的 思考 档位", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("思考档位", new ProbeTask(){ @Override public String run(){ return KsnAgnes.probeThinking(KsnSettingsActivity.this); } }, false, true); } });
         addButton(mcard,"测试 视觉 分析 (人脸照 / 内置 图)", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("视觉", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testVision(KsnSettingsActivity.this, visionTestB64()); } }); } });
+        // ---------- 题库 (免费库 + 付费库卡密池; 题库优先, 大模型兜底) ----------
+        addSection("题库 (命中直接给答案 · 不用模型 · 不耗额度)");
+        LinearLayout tcard=addCard();
+        addSwitch(tcard,"题库优先 (命中直接用; 全没命中才走模型; 关=只用模型)","tikuFirst");
+        addSwitch(tcard,"免费库 (cx.icodef.com, 不用卡密; 服务端限 1 并发, 已串行)","tikuFree");
+        addText(tcard,"免费库 Key (可选, 留空就不发 Authorization)","tikuFreeKey");
+        addText(tcard,"付费库端点 (默认 search.tikuhai.com)","tikuEndpoint");
+        addText(tcard,"题库超时 (秒, 5~30)","tikuTimeout");
+        // 付费卡密池: 一行一个 / 逗号分隔都行, 从前往后用, 废一张自动换下一张
+        addPara(tcard,"付费库卡密池 (多张: 逗号或换行分隔; 从前往后试, 某张失效/额度用完自动换下一张)","tikuKeys");
+        TextView tikuStat=new TextView(this); tikuStat.setTextColor(0xFF444444); tikuStat.setTextSize(TypedValue.COMPLEX_UNIT_SP,12);
+        tikuStat.setPadding(dp(15),dp(8),dp(15),dp(8));
+        tikuStat.setText("卡密池: "+com.ka.ksn.KsnTiku.poolStatus(cfg.tikuKeys));
+        tcard.addView(tikuStat, lp(-1,-2,0));
+        final TextView tikuStatRef=tikuStat;
+        addButton(tcard,"测试题库连接 (免费库 + 逐张试卡密)", new View.OnClickListener(){ @Override public void onClick(View v){
+            Toast.makeText(KsnSettingsActivity.this,"正在测题库…",Toast.LENGTH_SHORT).show();
+            new Thread(new Runnable(){ @Override public void run(){
+                final String r=com.ka.ksn.KsnTiku.test(KsnSettingsActivity.this);
+                runOnUiThread(new Runnable(){ @Override public void run(){
+                    tikuStatRef.setText("卡密池: "+com.ka.ksn.KsnTiku.poolStatus(cfg.tikuKeys));
+                    new AlertDialog.Builder(KsnSettingsActivity.this).setTitle("题库连接测试").setMessage(r)
+                      .setPositiveButton("关 闭",null).show();
+                }});
+            }}).start();
+        }});
+        addButton(tcard,"复位题库状态 (清熔断 + 卡密池回到第 1 张)", new View.OnClickListener(){ @Override public void onClick(View v){
+            com.ka.ksn.KsnTiku.reset();
+            tikuStatRef.setText("卡密池: "+com.ka.ksn.KsnTiku.poolStatus(cfg.tikuKeys));
+            Toast.makeText(KsnSettingsActivity.this,"题库状态已复位 (熔断清掉, 卡密池回到第 1 张)",Toast.LENGTH_LONG).show();
+        }});
+        TextView tikuTip=new TextView(this); tikuTip.setTextColor(0xFF8A97A8); tikuTip.setTextSize(TypedValue.COMPLEX_UNIT_SP,11);
+        tikuTip.setPadding(dp(15),dp(4),dp(15),dp(10));
+        tikuTip.setText("优先级: 免费库 → 付费库收录答案 → (平台 AI 答案默认拒收, 实测会答错) → 大模型兜底。\n"
+          + "APK 不预置任何卡密, 都填你自己的; 只存本机。答案对不上选项时宁可不选, 也不瞎选。");
+        tcard.addView(tikuTip, lp(-1,-2,0));
+
         addSection("自动答题");
         LinearLayout acard=addCard();
         addSwitch(acard,"考试","autoExam");
@@ -352,8 +389,45 @@ public class KsnSettingsActivity extends Activity {
         card.addView(row, lp(-1,-2,0));
         card.addView(divider());
     }
-    private void addModeSpin(LinearLayout card){
-        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+    /** 多行文本行 (卡密池这类要填好几行/逗号分隔的): 点开一个多行输入框. */
+    private void addPara(LinearLayout card, String label, final String key){
+        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(dp(15),dp(12),dp(15),dp(12));
+        TextView t=new TextView(this); t.setText(label); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
+        t.setMaxLines(3);
+        row.addView(t, lp(-1,-2,0));
+        final TextView v=new TextView(this); v.setTextColor(0xFF555555); v.setTextSize(TypedValue.COMPLEX_UNIT_SP,12);
+        v.setMaxLines(2); v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.setText(paraSummary(key));
+        LinearLayout.LayoutParams vp=lp(-1,-2,0); vp.topMargin=dp(4);
+        row.addView(v, vp);
+        row.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View x){ openParaDlg(label, key, v); } });
+        row.setFocusable(false); row.setFocusableInTouchMode(false);
+        card.addView(row, lp(-1,-2,0));
+        card.addView(divider());
+    }
+    /** 多行值的摘要: 卡密打码, 只显示张数 */
+    private String paraSummary(String key){
+        if("tikuKeys".equals(key)){
+            int n=com.ka.ksn.KsnTiku.keyPool(textVal(key)).size();
+            return n==0?"(未填 · 留空则只走免费库/模型)":("已填 "+n+" 张: "+com.ka.ksn.KsnTiku.poolStatus(textVal(key)));
+        }
+        String s=textVal(key);
+        return s.length()==0?"(未填)":s;
+    }
+    private void openParaDlg(String label, final String key, final TextView valueView){
+        EditText e=new EditText(this);
+        e.setText(textVal(key)); e.setMinLines(4); e.setGravity(Gravity.TOP|Gravity.START);
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        new AlertDialog.Builder(this).setTitle(label).setView(e)
+          .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener(){
+            @Override public void onClick(android.content.DialogInterface d, int w){
+                setText(key, e.getText().toString().trim());
+                valueView.setText(paraSummary(key));
+                saveCfgSilent();
+            }}).setNegativeButton("取消",null).show();
+    }
+    private void addModeSpin(LinearLayout card){        LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(10),dp(15),dp(10));
         TextView t=new TextView(this); t.setText("接 入 模 式"); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
         row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
@@ -790,6 +864,10 @@ public class KsnSettingsActivity extends Activity {
         case "reasoningLevels":return cfg.reasoningLevels==null?"none,low,medium,high,max":cfg.reasoningLevels;
         case "mode":return cfg.mode==null?"chat":cfg.mode;
         case "signLoc":return KsnSign.loadLocation(this);
+        case "tikuFreeKey":return cfg.tikuFreeKey==null?"":cfg.tikuFreeKey;
+        case "tikuKeys":return cfg.tikuKeys==null?"":cfg.tikuKeys;
+        case "tikuEndpoint":return cfg.tikuEndpoint==null?"":cfg.tikuEndpoint;
+        case "tikuTimeout":return String.valueOf(cfg.tikuTimeout);
         default:return ""; } }
     private void setText(String k, String v){ switch(k){
         case "endpoint":cfg.api=v;break; case "apiKey":cfg.key=v;break; case "model":cfg.model=v;break;
@@ -801,6 +879,10 @@ public class KsnSettingsActivity extends Activity {
         case "reasoningLevels":cfg.reasoningLevels=v.trim();break;
         case "loginAccount":cfg.loginAccount=v;break; case "loginPassword":cfg.loginPassword=v;break;
         case "mode":cfg.mode=v;break;
+        case "tikuFreeKey":cfg.tikuFreeKey=v;break;
+        case "tikuKeys":cfg.tikuKeys=v;break;
+        case "tikuEndpoint":cfg.tikuEndpoint=v.length()>0?v:"search.tikuhai.com";break;
+        case "tikuTimeout":cfg.tikuTimeout=parseInt(v,cfg.tikuTimeout);break;
         case "signLoc":{ String[] p=v.split(","); if(p.length>=2){ try{ KsnSign.saveLocation(this,Double.parseDouble(p[0].trim()),Double.parseDouble(p[1].trim()),p.length>2?p[2].trim():""); }catch(Throwable t){} } } break; } }
     private String defaultOf(String k){ switch(k){
         case "endpoint":return cfg.api; case "apiKey":return cfg.key; case "model":return cfg.model;
@@ -815,7 +897,8 @@ public class KsnSettingsActivity extends Activity {
         case "autoSign":return cfg.autoSign; case "faceSign":return cfg.faceSign; case "signMock":return cfg.signMock;
         case "signUseLockLoc":return cfg.signUseLockLoc; case "signCodeAuto":return cfg.signCodeAuto; case "signAutoMakeup":return cfg.signAutoMakeup;
         case "signGesture":return cfg.signGesture; case "aiRecheck":return cfg.aiRecheck; case "continuousCtx":return "continuous".equals(cfg.contextMode); case "autoRelogin":return cfg.autoRelogin; case "keepSession":return cfg.keepSession; case "bgAutoSubmit":return cfg.bgAutoSubmit; case "autoBack":return cfg.autoBack; case "keepScreenOn":return cfg.keepScreenOn; case "bgKeepAwake":return cfg.bgKeepAwake;
-        case "qrSign":return cfg.qrSign; case "photoSign":return cfg.photoSign; case "signOut":return cfg.signOut; default:return false; } }
+        case "qrSign":return cfg.qrSign; case "photoSign":return cfg.photoSign; case "signOut":return cfg.signOut;
+        case "tikuFirst":return cfg.tikuFirst; case "tikuFree":return cfg.tikuFree; default:return false; } }
     private void setBool(String k, boolean v){ switch(k){
         case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break;
         case "autoExam":cfg.autoExam=v;break; case "autoWork":cfg.autoWork=v;break; case "autoQuiz":cfg.autoQuiz=v;break;
@@ -825,7 +908,8 @@ public class KsnSettingsActivity extends Activity {
         case "signGesture":cfg.signGesture=v;break; case "aiRecheck":cfg.aiRecheck=v;break;
         case "continuousCtx":cfg.contextMode=v?"continuous":"independent";break;
         case "autoRelogin":cfg.autoRelogin=v;break; case "keepSession":cfg.keepSession=v;break; case "bgAutoSubmit":cfg.bgAutoSubmit=v;break; case "autoBack":cfg.autoBack=v;break; case "keepScreenOn":cfg.keepScreenOn=v;break; case "bgKeepAwake":cfg.bgKeepAwake=v;break;
-        case "qrSign":cfg.qrSign=v;break; case "photoSign":cfg.photoSign=v;break; case "signOut":cfg.signOut=v;break; } }
+        case "qrSign":cfg.qrSign=v;break; case "photoSign":cfg.photoSign=v;break; case "signOut":cfg.signOut=v;break;
+        case "tikuFirst":cfg.tikuFirst=v;break; case "tikuFree":cfg.tikuFree=v;break; } }
 
     private void saveCfg(){
         try{
@@ -848,6 +932,7 @@ public class KsnSettingsActivity extends Activity {
             o.put("loginAccount", cfg.loginAccount==null?"":cfg.loginAccount); o.put("loginPassword", cfg.loginPassword==null?"":cfg.loginPassword);
             o.put("autoRelogin", cfg.autoRelogin); o.put("keepSession", cfg.keepSession); o.put("bgAutoSubmit", cfg.bgAutoSubmit); o.put("keepScreenOn", cfg.keepScreenOn); o.put("bgKeepAwake", cfg.bgKeepAwake); o.put("autoBack", cfg.autoBack);
             o.put("qrSign", cfg.qrSign); o.put("photoSign", cfg.photoSign); o.put("signOut", cfg.signOut);
+            putTiku(o);
             // 保留 已 有 的 签到 位置/锁 定
             String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
                 if(old.has("signLocation")) o.put("signLocation", old.get("signLocation"));
@@ -876,6 +961,7 @@ public class KsnSettingsActivity extends Activity {
         o.put("answerSpeed",cfg.answerSpeed==null?"normal":cfg.answerSpeed);
         o.put("loginAccount",cfg.loginAccount==null?"":cfg.loginAccount); o.put("loginPassword",cfg.loginPassword==null?"":cfg.loginPassword);
         o.put("autoRelogin",cfg.autoRelogin); o.put("keepSession",cfg.keepSession);
+        putTiku(o);
         String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
             if(old.has("signLocation")) o.put("signLocation", old.get("signLocation"));
             if(old.has("signLocked")) o.put("signLocked", old.get("signLocked"));
@@ -883,8 +969,20 @@ public class KsnSettingsActivity extends Activity {
             for(String k : new String[]{"ksn_onboarded","ksnLastUpdateTag","ksnRepo","ksnContactQq"}){ if(old.has(k)) o.put(k, old.get(k)); } }
         KsnConfig.save(this, o.toString());
     }catch(Throwable t){} }
-    private String trim(String s){ return s==null?"":s.trim(); }
-    private int parseInt(String s, int d){ try{ return Integer.parseInt(s.trim()); }catch(Throwable t){ return d; } }
+    /** 题库字段写进 ksn_user.json —— 字段名必须和 KsnAgnes.load() 读的一字不差. */
+    private void putTiku(JSONObject o) throws Throwable {
+        o.put("tikuFirst", cfg.tikuFirst);
+        o.put("tikuFree", cfg.tikuFree);
+        o.put("tikuFreeKey", trim(cfg.tikuFreeKey));
+        // 卡密池: 多行/逗号混着填都行, 存之前统一成逗号分隔 (KsnAgnes 读的就是这一个字段)
+        StringBuilder kb=new StringBuilder();
+        java.util.List<String> ks=com.ka.ksn.KsnTiku.keyPool(cfg.tikuKeys);
+        for(int i=0;i<ks.size();i++){ if(i>0) kb.append(','); kb.append(ks.get(i)); }
+        o.put("tikuKeys", kb.toString());
+        o.put("tikuEndpoint", trim(cfg.tikuEndpoint).length()>0?trim(cfg.tikuEndpoint):"search.tikuhai.com");
+        o.put("tikuTimeout", cfg.tikuTimeout>0?cfg.tikuTimeout:20);
+    }
+    private String trim(String s){ return s==null?"":s.trim(); }    private int parseInt(String s, int d){ try{ return Integer.parseInt(s.trim()); }catch(Throwable t){ return d; } }
     private double parseFloat(String s, double d){ try{ return Double.parseDouble(s.trim()); }catch(Throwable t){ return d; } }
     private void refreshBridgeRow(){
       if(bridgeStatusRow==null) return;
