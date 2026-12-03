@@ -1,36 +1,46 @@
-# 逆向分析笔记（学习通 · 签到 / 考试 协议 与 脱控点）
+# 逆向分析笔记：学习通签到 / 考试协议与脱控点
 
-> 由 KSN 完成。仅作学习 / 测试记录。
+> 仅作学习与测试记录。
 
-## 1) 签到协议（PPT 签到）
+## 1. 签到协议（PPT 签到）
 
-学习通 签到走 宿主 学习通 的 登录 cookie，接口：
+学习通签到走宿主 App 的登录 cookie，相关接口：
 
 - 活动列表：`mobilelearn.chaoxing.com/v2/apis/active/student/activelist?fid=0`
 - 提交签到：`pptSign/stuSignajax`
   - 参数：`courseId / classId / activePrimaryId / uid / appType=15 / latitude / longitude / address / mockData`
-  - `mockData = {"strategy":0,"probability":-1}` 可绕过 定位 距离 校验（异地 也 能 签）。
+  - `mockData = {"strategy":0,"probability":-1}` 可绕过定位距离校验（异地也能签）。
 - 签到码：`widget/sign/pcStuSignController/checkSignCode`
 - 人脸：`v2/apis/sign/collectionfilephotoEnc` + `pptSign/check-face-result`
 
-**KSN 做法**：地图 选点 → 锁 定 坐 标（不 读 系 统 实 时 GPS）→ 签到 时 用 锁 定 坐 标 + mockData；人 脸 照 先 存 进 应 用（多 候 选，可 选 哪 张 上 传）。
+**实现方式**：地图选点 → 锁定坐标（不读系统实时 GPS）→ 签到时用锁定坐标 + `mockData`；
+人脸照先存进应用（支持多张候选，可选用哪张上传）。
 
-## 2) 考试 脱控 点（smali）
+## 2. 考试脱控点（smali）
 
-- `CLIENT_SNAPSHOT`（小窗/快照）handler → 置 空
-- `CLIENT_WEB_LIFECYCLE`（切页/退出）handler → 置 空
-- 监控 service 的 息屏/切屏/小窗 轮询 `a()V` → 置 空
-- WebView 失焦 上报 → 页 内 把 focus/visibility 钉 死（脱 敏，不 上 报 切 屏）
-- 强 制 交 卷：切 屏/小 窗/异 常 不 触 发 交 卷；只 有 用 户 开 「自 动 交 卷」 或 手 动 手 势 才 交。
+| 检测点 | 处理 |
+| --- | --- |
+| `CLIENT_SNAPSHOT`（小窗 / 快照） | handler 置空 |
+| `CLIENT_WEB_LIFECYCLE`（切页 / 退出） | handler 置空（`execute` 与 `onChanged` 两路都要处理） |
+| 监控 service 的息屏 / 切屏 / 小窗轮询 | `a()V` 置空 |
+| WebView 失焦上报 | 页内把 focus / visibility 钉死，不上报切屏 |
+| 强制交卷 | 切屏 / 小窗 / 异常不触发交卷；只有开启「自动交卷」或手动触发才交 |
 
-## 3) 答题 引 擎
+> 强制交卷本身不在客户端：它是 H5 页面自己发的 XHR，客户端只是取证方。
+> 因此「切屏不再被上报」可以做到，「老师端看录像」做不到。
 
-- 注 入 点：`WebAppViewer / WebAppCommonViewer` 的 WebView，每 3s 注 入 引 擎 脚 本 + 原 生 桥。
-- 题 目 树：单 题 页 选 项 标 记 `span[orichoice]="A/B/C/D"`（多 选 可 多 字 母）；填 空/简 答 找 输 入 框。
-- 答 案 源：优 先 原 生 题 目 翻 译（快）；图 片 理 解 题 才 走 视 觉（模 型 自 带）；解 不 到 → 兜 底 填 最 可 能 项，不 留 空。
-- 翻 页 + 交 卷：页 内 Next + 提 交 按 钮 识 别（含 学 习通 自 定 义 确 认 弹 窗）。
+## 3. 答题引擎
 
-## 4) 版 本 / 更 新
+- **注入点**：`WebAppViewer` / `WebAppCommonViewer` 的 WebView，周期性注入引擎脚本 + 原生桥。
+- **题目树**：选项标记为 `span[orichoice]="A/B/C/D"`（多选可多字母）；填空 / 简答找输入框。
+  注意真机 7.0.6 上作业页的选项实际是 `span.choose.check`、**没有** `orichoice` 属性，
+  兼容逻辑见 `ORIGINAL-BUGS.md` 的 B4 / B5。
+- **答案源**：题库优先 → 模型兜底；含图/公式题走视觉模型；解不到则按题型决定是否留空
+  （绝不为「不留空」而瞎选）。
+- **翻页与交卷**：页面内 Next 与提交按钮识别（含学习通自定义确认弹窗），
+  且只在真正填进去之后才翻页。
 
-- 学 习通 强 制 更 新 引 导 页 已 关 掉（onCreate 直 接 finish）。
-- KSN 自 主 更 新：检 测 本 仓 库 release（国 内 走 镜 像），应 用 内 下 载 → 安 装。
+## 4. 版本与更新
+
+- 学习通强制更新引导页已关闭（`onCreate` 直接 `finish`）。
+- 自主更新：检测 GitHub release（国内走镜像），应用内下载并拉起安装。

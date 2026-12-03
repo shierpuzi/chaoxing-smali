@@ -31,7 +31,7 @@ import org.json.JSONObject;
  * <ul>
  *   <li>服务端限 <b>1 并发</b> → 必须串行 (静态锁 + 最小间隔 1.2s), 并发就是 -2 流控</li>
  *   <li>{@code code=-1} 的 {@code data} 是一句劝学广告, <b>绝不能当答案</b>; 判成功只看 code==1</li>
- *   <li>{@code Authorization} 空串会被服务端拒 → 没有 key 就别发这个头</li>
+ *   <li>{@code Authorization} 是可选项：没有 key 就不发这个头（实测发空串也能正常返回，但没必要发）</li>
  * </ul>
  *
  * <p>付费库两个坑:</p>
@@ -116,7 +116,7 @@ public class KsnTiku {
                 if(tk.length()>0){
                     hs=new String[][]{{"Authorization",tk},{"User-Agent",FREE_UA}};
                 } else {
-                    // 空串会被服务端拒 → 没有 key 就不发这个头
+                    // 没有 key 就不发这个头（实测发空串也能用，但不干净）
                     hs=new String[][]{{"User-Agent",FREE_UA}};
                 }
                 Resp r=send(FREE_URL,"application/x-www-form-urlencoded;charset=UTF-8",body,hs,

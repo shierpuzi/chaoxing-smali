@@ -58,12 +58,12 @@ public class KsnMonitorService extends Service {
               m=java.util.regex.Pattern.compile("err=(\\d+)").matcher(r); if(m.find()) err=Integer.parseInt(m.group(1));
             }catch(Throwable _){}
             if(signed>0){
-              com.ka.ksn.KsnNotify.post(KsnMonitorService.this, "KSN 签 到 完 成", "后 台 自 动 签 到 "+signed+" 项 · "+r);
+              com.ka.ksn.KsnNotify.post(KsnMonitorService.this, "KSN 签到完成", "后台自动签到 "+signed+" 项 · "+r);
             } else if(err>0){
               // 检 测 到 有 可 签 活 动 但 没 签 成 → 提 醒 (1 小 时 一 次 限 频)
               long now=System.currentTimeMillis();
               if(now-lastSignWarnAt>3600000){ lastSignWarnAt=now;
-                com.ka.ksn.KsnNotify.post(KsnMonitorService.this, "KSN 签 到 待 处 理", "检 测 到 "+err+" 项 可 签 没 签 成 (需 签 到 码/定 位/重 登) · "+r);
+                com.ka.ksn.KsnNotify.post(KsnMonitorService.this, "KSN 签到待处理", "检测到 "+err+" 项可签没签成 (需签到码/定位/重登) · "+r);
               }
             }
             // signed=0 且 err=0 (全 都 已 签) → 不 提 醒, 免 刷 屏
@@ -71,7 +71,7 @@ public class KsnMonitorService extends Service {
             // 会 话 失 效/风 控 拦 → 提 醒 重 登 (10 分 钟 一 次 限 频)
             long now=System.currentTimeMillis();
             if(now-lastSignWarnAt>600000){ lastSignWarnAt=now;
-              com.ka.ksn.KsnNotify.post(KsnMonitorService.this, "KSN 签 到 失 败", "会 话 失 效/风 控 拦 → 重 新 登 录 学 习 通 后 自 动 重 签 ("+r+")");
+              com.ka.ksn.KsnNotify.post(KsnMonitorService.this, "KSN 签到失败", "会话失效/风控拦 → 重新登录学习通后自动重签 ("+r+")");
             }
           }
           // 剩 下 签 不 掉 的 (手 势/滑 块 类 需 要 在 页 面 上 画/滑) → KSN 自 带 签 到 页 自 动 代 画 完 成 (3 分 钟 节 流)

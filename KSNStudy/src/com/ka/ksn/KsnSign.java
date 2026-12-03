@@ -259,7 +259,7 @@ public class KsnSign {
           cacheSignCode(ctx, c, "api-signDetail"); Log.i(TAG,"signDetail apid="+activePrimaryId+" → 签 到 码 '"+c+"'");
           if(!c.equals(old)){
             // 码 变 了 (老 师 每 次 重 设) → 弹 通 知, 通 知 里 就 写 这 个 码 (挂 后 台 也 收 到, 灵 活 不 阻 塞)
-            try{ com.ka.ksn.KsnNotify.post(ctx, "KSN 签 到 码", "当 前 签 到 码: "+c+" · 后 台 已 自 动 用 它 签 到"); }catch(Throwable t){}
+            try{ com.ka.ksn.KsnNotify.post(ctx, "KSN 签到码", "当前签到码: "+c+" · 后台已自动用它签到"); }catch(Throwable t){}
           }
           return c;
         }

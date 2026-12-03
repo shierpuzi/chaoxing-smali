@@ -40,7 +40,7 @@ public class KsnOnboard extends Activity {
         TextView brand=new TextView(this); brand.setText("KSN"); brand.setTextColor(0xFF1F4E8A);
         brand.setTextSize(44); brand.setTypeface(Typeface.DEFAULT_BOLD);
         head.addView(brand, lp(-1,-2,0));
-        TextView sub=new TextView(this); sub.setText("KSN · 智 能 答 题 引 擎"); sub.setTextColor(0xFF10203A);
+        TextView sub=new TextView(this); sub.setText("KSN · 智能答题引擎"); sub.setTextColor(0xFF10203A);
         sub.setTextSize(17); sub.setTypeface(Typeface.DEFAULT_BOLD); sub.setPadding(0,dp(2),0,0);
         head.addView(sub, lp(-1,-2,0));
 
@@ -55,7 +55,7 @@ public class KsnOnboard extends Activity {
         root.addView(sv, lp(-1,0,1f));
 
         TextView info=new TextView(this); info.setTextColor(0xFF2A3A52); info.setTextSize(15); info.setLineSpacing(dp(4),1f);
-        info.setText("本 版 由 KSN 逆 向 分 析 完 成 · 代 表: KSN\n\n"
+        info.setText("本版由 KSN 逆向分析完成 · 代表: KSN\n\n"
             +"· 自动 答 题 (考 试/作 业/随 堂) · 自 动 交 卷\n"
             +"· 签 到 自 动 (人 脸/签 到 码/手 势/定 位/口 令)\n"
             +"· 考 试 脱 控 · 液 态 玻 璃 设 置 · 自 主 更 新\n\n"
@@ -64,7 +64,7 @@ public class KsnOnboard extends Activity {
             +"有 问 题 联 系: QQ 3272707794");
         body.addView(info, lp(-1,-2,0));
 
-        TextView disclaim=new TextView(this); disclaim.setText("· 本 软 件 仅 供 学 习 / 测 试 · 请 合 理 使 用, 少 用 本 软 件, 多 去 仓 库 支 持 一 下 ·");
+        TextView disclaim=new TextView(this); disclaim.setText("· 本软件仅供学习 / 测试 · 请合理使用, 少用本软件, 多去仓库支持一下 ·");
         disclaim.setTextColor(0xFF8A9AB5); disclaim.setTextSize(13); disclaim.setPadding(0,dp(12),0,0);
         body.addView(disclaim, lp(-1,-2,0));
 
@@ -89,9 +89,9 @@ public class KsnOnboard extends Activity {
             }catch(Throwable t){}
         }}).start();
         LinearLayout avt=new LinearLayout(this); avt.setOrientation(LinearLayout.VERTICAL); avt.setPadding(dp(12),0,0,0);
-        TextView rt=new TextView(this); rt.setText(repoF+"  ·  KSN 开 发"); rt.setTextColor(0xFF1F4E8A); rt.setTextSize(14); rt.setTypeface(Typeface.DEFAULT_BOLD);
+        TextView rt=new TextView(this); rt.setText(repoF+"  ·  KSN 开发"); rt.setTextColor(0xFF1F4E8A); rt.setTextSize(14); rt.setTypeface(Typeface.DEFAULT_BOLD);
         avt.addView(rt);
-        TextView star=new TextView(this); star.setText("求 个 ⭐ 支 持 · 点 我 去 仓 库 点 star →"); star.setTextColor(0xFF5A7396); star.setTextSize(13);
+        TextView star=new TextView(this); star.setText("求个 ⭐ 支持 · 点我去仓库点 star →"); star.setTextColor(0xFF5A7396); star.setTextSize(13);
         star.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
             try{ android.content.Intent i=new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/"+repoF));
                 i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); }catch(Throwable t){} } });
@@ -100,23 +100,23 @@ public class KsnOnboard extends Activity {
         body.addView(auth, lp(-1,-2,0));
 
         // 同 意 隐 私 协 议 (整 行 醒 目 可 点, 带 ☐/☑)
-        final EditText confF=new EditText(this); confF.setHint("输 入 KSN 确 认 已 阅 读 并 同 意");
+        final EditText confF=new EditText(this); confF.setHint("输入 KSN 确认已阅读并同意");
         confF.setPadding(dp(14),dp(12),dp(14),dp(12)); confF.setSingleLine(true); confF.setBackgroundColor(0xFFFFFFFF);
         conf=confF; body.addView(conf, lp(-1,-2,0));
 
         final TextView agree=new TextView(this);
         setPill(agree, 0x22FFFFFF, dp(14));
         agree.setTextSize(15); agree.setTextColor(0xFF5A7396); agree.setGravity(Gravity.CENTER);
-        agree.setPadding(dp(16),dp(12),dp(16),dp(12)); agree.setText("☐  我 已 阅 读 并 同 意 KSN 隐 私 协 议");
+        agree.setPadding(dp(16),dp(12),dp(16),dp(12)); agree.setText("☐  我已阅读并同意 KSN 隐私协议");
         LinearLayout.LayoutParams agrLp=lp(-1,-2,0); agrLp.topMargin=dp(12);
         agree.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ agreed=!agreed;
-            agree.setText(agreed?"✓  已 同 意 KSN 隐 私 协 议":"☐  我 已 阅 读 并 同 意 KSN 隐 私 协 议");
+            agree.setText(agreed?"✓  已同意 KSN 隐私协议":"☐  我已阅读并同意 KSN 隐私协议");
             agree.setTextColor(agreed?0xFF2E8B57:0xFF5A7396);
             setPill(agree, agreed?0x332E8B57:0x22FFFFFF, dp(14));
             refreshOk(); } });
         body.addView(agree, agrLp);
 
-        ok=new TextView(this); ok.setText("完 成 · 进 入 KSN"); ok.setTextColor(Color.WHITE); ok.setTextSize(16);
+        ok=new TextView(this); ok.setText("完成 · 进入 KSN"); ok.setTextColor(Color.WHITE); ok.setTextSize(16);
         ok.setTypeface(Typeface.DEFAULT_BOLD); ok.setGravity(Gravity.CENTER); ok.setPadding(dp(0),dp(13),dp(0),dp(13));
         setPill(ok, 0xFF1F4E8A, dp(24)); ok.setAlpha(0.45f); ok.setEnabled(false);
         LinearLayout.LayoutParams okLp=lp(-1,-2,0); okLp.topMargin=dp(14);

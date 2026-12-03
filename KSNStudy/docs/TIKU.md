@@ -23,7 +23,7 @@
 POST https://cx.icodef.com/wyn-nb?v=4
 Content-Type: application/x-www-form-urlencoded
 question=<题干>          # 只发题干
-Authorization: <key>     # 可选；**空串会被服务端拒，没有就别传这个头**
+Authorization: <key>     # 可选；没有 key 就不发这个头
 ```
 
 响应 `{code,data,msg}`：

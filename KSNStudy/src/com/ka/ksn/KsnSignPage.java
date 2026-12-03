@@ -35,14 +35,14 @@ public class KsnSignPage extends Activity {
         back.setTextColor(Color.WHITE); back.setGravity(Gravity.CENTER); back.setPadding(dp(10),0,dp(10),0);
         back.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ finish(); } });
         bar.addView(back, new LinearLayout.LayoutParams(-2,-2));
-        TextView t=new TextView(this); t.setText("KSN 签 到 页 · 自 动 代 画/代 签"); t.setTextColor(Color.WHITE);
+        TextView t=new TextView(this); t.setText("KSN 签到页 · 自动代画/代签"); t.setTextColor(Color.WHITE);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
         LinearLayout.LayoutParams tp=new LinearLayout.LayoutParams(0,-2,1f); tp.leftMargin=dp(8);
         bar.addView(t, tp);
         root.addView(bar, new LinearLayout.LayoutParams(-1,-2));
         status=new TextView(this); status.setTextColor(0xFF444444); status.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
         status.setPadding(dp(12),dp(6),dp(12),dp(6));
-        status.setText("正 开 签 到 页 … (自 动 完 成 中, 可 直 接 离 开 本 页)");
+        status.setText("正开签到页 … (自动完成中, 可直接离开本页)");
         root.addView(status, new LinearLayout.LayoutParams(-1,-2));
         web=new WebView(this);
         WebSettings ws=web.getSettings();
@@ -112,18 +112,18 @@ public class KsnSignPage extends Activity {
                 KsnConfig.save(KsnSignPage.this, o.toString());
                 android.util.Log.i(TAG,"页 面 学 会 手 势 → 已 记 住");
                 setStatus("KSN 已 记 住 这 个 手 势 · 下 次 全 自 动");
-                KsnNotify.post(KsnSignPage.this, "KSN 手 势 已 学 会", "这 个 图 案 记 住 了 · 以 后 手 势 签 到 全 自 动 代 画");
+                KsnNotify.post(KsnSignPage.this, "KSN 手势已学会", "这个图案记住了 · 以后手势签到全自动代画");
             }catch(Throwable t){}
         }
         @JavascriptInterface public void ksnMsg(String m){ android.util.Log.i(TAG,"js: "+m); setStatus("KSN "+m); }
         @JavascriptInterface public void ksnFail(String reason){
             android.util.Log.i(TAG,"sign fail: "+reason);
             setStatus("签 到 未 成 功 · "+reason+" · 若 是 手 势 不 对, 在 KSN 设 置 九 宫 格 重 画 一 遍");
-            KsnNotify.post(KsnSignPage.this, "KSN 签 到 未 成 功", reason+" · 手 势 类: 到 KSN 设 置 重 画 一 遍 就 记 住");
+            KsnNotify.post(KsnSignPage.this, "KSN 签到未成功", reason+" · 手势类: 到 KSN 设置重画一遍就记住");
         }
         @JavascriptInterface public void ksnDone(){
             if(done) return; done=true;
-            KsnNotify.post(KsnSignPage.this, "KSN 签 到 完 成", "签 到 页 已 自 动 代 画/代 签 · 成 功");
+            KsnNotify.post(KsnSignPage.this, "KSN 签到完成", "签到页已自动代画/代签 · 成功");
             finish();
         }
     }
