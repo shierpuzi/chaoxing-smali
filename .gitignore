@@ -10,3 +10,6 @@
 /work/ksnbuild/classes/
 /dist/generated-*
 *.log
+
+# KSNStudy 是独立 git 仓库，由它自己管理
+/KSNStudy/
