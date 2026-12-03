@@ -27,11 +27,48 @@ public final class KsnApp {
 
     private static Application sApp;
     private static boolean sInited;
+    private static boolean sBooted;
 
     private KsnApp() {}
 
     /** 官方 Application 实例（= KsnBoot 自身），桥/签到/更新器需要 Application 时用这个 */
     public static Application app() { return sApp; }
+
+    /**
+     * smali 版入口：**只做进程级一次性初始化**，不注册 ActivityLifecycleCallbacks。
+     *
+     * 与 {@link #attach(Application)} 的区别：
+     *   attach()  是「零 smali 改动版」的入口，靠生命周期分发把页面找出来；
+     *   boot()    是「改 smali 版」的入口，页面由 smali 在各自 onCreate 里逐个调
+     *             KsnAttach / KsnInject —— 与官方仓库原做法一致，注入时机更早也更确定。
+     *
+     * 所以这里只做那些**必须早于任何页面**的事：上下文、配置播种、跳过引导、常驻服务。
+     * 幂等，只跑一次。
+     */
+    public static void boot(Application app) {
+        if (app == null) return;
+        synchronized (KsnApp.class) {
+            if (sBooted) return;
+            sBooted = true;
+        }
+        sApp = app;
+        long t0 = System.currentTimeMillis();
+
+        // 早期上下文：KsnBridge 的 mCtx 为 null 时的兜底
+        try { KsnInject.appCtx = app.getApplicationContext(); }
+        catch (Throwable t) { Log.w(TAG, "appCtx: " + t); }
+
+        // 首启播种 assets/ksn-ai.json（已有配置不动）
+        try { KsnConfig.seedFromAssets(app); } catch (Throwable t) { Log.w(TAG, "seed: " + t); }
+
+        // 引导页已按需求移除：直接置位，任何残留路径都不会再弹 KsnOnboard
+        try { KsnConfig.markOnboarded(app); } catch (Throwable t) { Log.w(TAG, "markOnboarded: " + t); }
+
+        // 常驻服务（前台服务保活 + 签到循环）。KsnAttach 也会拉，这里是更早的兜底。
+        try { KsnMonitorService.start(app); } catch (Throwable t) { Log.w(TAG, "monitor: " + t); }
+
+        Log.i(TAG, "boot done in " + (System.currentTimeMillis() - t0) + "ms (smali 版)");
+    }
 
     /** 进程级初始化。幂等，只跑一次。由 KsnBoot.onCreate 调用。 */
     public static void attach(Application app) {
