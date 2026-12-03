@@ -105,7 +105,9 @@ public final class KsnApp {
         @Override public void onActivityStopped(Activity a) {}
         @Override public void onActivitySaveInstanceState(Activity a, Bundle b) {}
         @Override public void onActivityDestroyed(Activity a) {
-            if (a != null && a == KsnInject.curActivity) KsnInject.curActivity = null;
+            if (a == null) return;
+            KsnInject.forget(a);                 // 允许下次重新起注入循环
+            if (a == KsnInject.curActivity) KsnInject.curActivity = null;
         }
 
         // ---------- 页面识别（宽松匹配，兼容各版本改名） ----------

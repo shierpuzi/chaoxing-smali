@@ -31,6 +31,7 @@ public class KsnAttach {
     private static boolean cfgCbRegistered=false;
     private static boolean boardTriggered=false;  // 首 启 引 导/检 更 只 触 发 一 次
     private static ClassLoader glassLoader;
+    private static volatile boolean sLoaderDead=false;   // 玻璃库永久不可用 (降级锁定, 防 30 次重试空转)
     private static final Object glassLock = new Object();
 
     public static void attach(final Activity a){
@@ -38,6 +39,13 @@ public class KsnAttach {
             if(a==null || a.isFinishing()) return;
             lastHost=a;
             registerAppearanceCb(a.getApplicationContext());
+            // 同一个 Activity 只挂一条重试链。
+            // 原版在 MainTabActivity.onCreate 调一次；本融合版每次 resume 都会进来，
+            // 不拦的话每次回前台都多一条 30×1.5s 的重试链，互相抢着 addView。
+            synchronized(sAttachGuard){
+                if(tabBar!=null && attachedToWindow(tabBar)) return;   // 已经挂好了
+                if(!sAttachGuard.add(a)) return;                       // 这个 Activity 已有重试链
+            }
             final Activity act=a;
             final android.os.Handler h=new android.os.Handler(android.os.Looper.getMainLooper());
             final int[] tries={0};
@@ -47,13 +55,29 @@ public class KsnAttach {
                     boolean ok=false;
                     try{
                         if(tabBar==null && doAttach(act)){ ok=true; }
+                        else if(tabBar!=null) ok=true;
                     }catch(Throwable t){}
-                    if(!ok && tries[0]<30){ h.postDelayed(this, 1500); }
+                    if(ok){
+                        synchronized(sAttachGuard){ sAttachGuard.remove(act); }
+                        return;
+                    }
+                    // 玻璃库已判定永久不可用 → 没必要再跑 30 轮（每轮都会重扫视图树）。
+                    // 降级模式下原生底栏本来就正常，直接收链。
+                    if(sLoaderDead){
+                        synchronized(sAttachGuard){ sAttachGuard.remove(act); }
+                        return;
+                    }
+                    if(tries[0]<30){ h.postDelayed(this, 1500); }
+                    else { synchronized(sAttachGuard){ sAttachGuard.remove(act); } }
                 }
             };
             h.postDelayed(retry, 800);
         }catch(Throwable t){}
     }
+
+    /** 已经挂了重试链的 Activity（身份比较），防止每次 resume 叠一条 */
+    private static final java.util.Set<Activity> sAttachGuard=
+        java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Activity,Boolean>());
 
     // 浅 色/深 色 跟 随 系 统 切 换 → 宿 主 Activity 会 重 建/重 绘, 旧 玻 璃 条 随 旧 view 树 丢 失, 静 态 tabBar 变 失效.
     // 注 册 应 用 级 外 观 回 调: 一 变 就 清 掉 静 态 并 在 宿 主 上 重 跑 attach, 玻 璃 条 立 刻 重 挂 回 底 部.
@@ -218,8 +242,15 @@ public class KsnAttach {
 
     private static boolean ensureGlassLoader(Context ctx){
         if(glassLoader!=null) return true;
+        // BUGFIX(降级空转): 液态玻璃 dex 缺失是**永久性**失败，不是「还没准备好」。
+        // 原实现在这里失败后 glassLoader 永远为 null，于是每次 retry 都会重走
+        // writeAsset(抛 FNFE) → new DexClassLoader → loadClass 抛 CNFE，30 次全打一遍堆栈
+        // （模拟器实测刷了 30 条 buildGlassTabBar 异常栈）。用 sLoaderDead 记住
+        // 「本次运行没有玻璃库」，后续 retry 直接短路降级，日志只留一条。
+        if(sLoaderDead) return false;
         synchronized(glassLock){
             if(glassLoader!=null) return true;
+            if(sLoaderDead) return false;
             try{
                 File dir=new File(ctx.getFilesDir(),"ksn"); dir.mkdirs();
                 File lgF=new File(dir,"lg.dex");
@@ -239,7 +270,10 @@ public class KsnAttach {
                 android.util.Log.i("KSN","glass loader ready: dex="+dexPath+" lib="+libPath);
                 return true;
             }catch(Throwable t){
-                android.util.Log.e("KSN","ensureGlassLoader fail: "+t);
+                // 永久失败: 标记死掉，后续 retry 不再重试（否则 30×1.5s 每轮都刷堆栈）
+                sLoaderDead=true;
+                glassLoader=null;
+                android.util.Log.e("KSN","ensureGlassLoader fail (玻璃库不可用 → 本次运行永久降级, 保留原生底栏): "+t);
                 return false;
             }
         }
