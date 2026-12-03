@@ -296,17 +296,64 @@ https://mooc1.chaoxing.com/mooc-ans/mooc2/work/view?courseId=266173993&classId=1
 
 ---
 
-## 8. smali 版的实施建议
+## 8. smali 版实施（已做，可复现）
 
-1. **拆 dex 到 smali**：`baksmali` 把 `classes10.dex`（MainTabActivity）、`classes11.dex`
-   （WebApp/Settings/AboutFragment）、`classes8.dex`（AppApplication）分别反编译成 smali 目录
-   —— 注意 `classes8.dex` 里有 Killer，**不要动它**，只读
-2. **只回编被改的那几个 dex**，用 `tools/build_apk.py --replace classes10.dex=<新>` 之类放回，
-   避免整包重编（14 个 dex 全回编很慢且容易出错）
-3. **一次只改一个注入点，改完就装真机验**，别一次全改
-4. 每个注入点改完看 logcat 有没有 `VerifyError` / `ClassNotFoundException`，有就回退
-5. KSN 的类要能被打到：`classes15.dex`（注入 dex）必须在 `Runtime` 的 classLoader 可见范围内，
-   默认在 `PathClassLoader` 里，`invoke-static` 直接调没问题
+```bash
+python tools\smali_build.py            # 反编译 → 打 24 个补丁 → 回编到 work/patched
+python build_all.py                    # 编 KSN dex + 把回编 dex 放回 + 对齐 + 签名
+python tools\verify_apk.py             # 从成品 APK 反抽 dex 复查 23 项
+python tools\smali_patch.py --check    # 只校验补丁（不打）
+python tools\smali_patch.py --revert   # 从 .orig 还原
+```
+
+工具链（`work\tools\smali\`，已下好，不用联网）：`baksmali/smali 2.5.2` + dexlib2/util/guava/
+jcommander/antlr-runtime/stringtemplate/jsr305。**注意**：这版 Maven 产物的 jar 里**没有**
+Main-Class，必须 `java -cp <全部jar> org.jf.baksmali.Main`，`java -jar` 会报「没有主清单属性」。
+
+### 8.1 补丁清单（`tools/smali_patch.py` 里 24 条，逐条带 why）
+
+| ID | 位置 | 动作 |
+| --- | --- | --- |
+| A0 | `AppApplication.onCreate` | `KsnApp.boot(app)` 进程级一次性初始化 |
+| A1 | `MainTabActivity.onCreate` | `KsnAttach.attach(a)` 液态玻璃底栏 + 常驻服务 |
+| A2 | `AppSettingActivity.onCreate` | `KsnAttach.hookSettings(a)` |
+| A3 | `GeneralSettingsActivity.onCreate` | `KsnAttach.hookSettings(a)` |
+| A4 | `SettingsActivity.onCreate` | `KsnAttach.hookSettings(a)`（locals=0，只用 p0） |
+| A5 | `AboutFragment.onViewCreated` | `KsnAttach.hookAboutView(v)`，**紧跟 invoke-super** |
+| A6 | `WebAppViewerActivity.onCreate` | `KsnInject.start(ctx)`，子类 `WebAppCommonViewer` 一并覆盖 |
+| B1 | `xsg` CLIENT_SNAPSHOT | `execute` 清空 |
+| B2 | `rej` CLIENT_WEB_LIFECYCLE | `execute` + `onChanged` 都清空 |
+| B3 | `bij` CLIENT_MONITOR_TOP_VIEW | `execute` 清空 |
+| B4 | `mrf` CLIENT_SCREEN_MONITOR | `execute` 清空（截屏取证的启动开关） |
+| B5 | `hy5$a` K/P | 前台/后台切换取证清空 |
+| B6 | `lr2` CLIENT_LIMIT_KEYBOARD | `execute` 清空（`k` 只在此写 → 整条链断开） |
+| B7 | `ky5` CLIENT_FACE_COLLECTION | `execute` 清空 |
+| C1 | `opi.a` | `f()` 之后 `return-void`（留证书更新，去掉全部更新提示） |
+| C2 | `SplashViewModel.a` | 返回 null → 走 App 自带无广告分支 |
+| C3 | `ce2.N1` | 清空（不理会被踢下线） |
+| C4 | `CourseListViewModel.<init>` | `0x1` → `0x2`（默认「我学的课」） |
+| C5 | `CourseVideoPlayer` / `CourseDotRes` | 倍速/快进闸门恒 true，`isRollbackStatus` 恒 false |
+| C6 | `zu4.J` | 设备标识换随机 UUID（一机多签） |
+
+### 8.2 改 smali 时踩到的坑（脚本已内置处理）
+
+1. **baksmali 输出是 CRLF**。所有行尾锚点必须容忍 `\r`，否则一条都匹配不上。
+2. **`.end method` 可能紧贴上一行**（如 `.line 54.end method`）。插入/替换时要显式补换行。
+3. **方法上的注解可能有多段**（`MethodParameters` 后面还跟着 `@Subscribe`）。
+   解析方法头时空行不能当结束标志，否则 `replace_body` 会把 `@Subscribe` 一起吃掉 ——
+   `rej.onChanged` 丢了它，EventBus 就不再订阅，脱控就只用了一半。
+4. **清空带 `try/catch` 的方法必须连 `.catch` 一起删**，否则标签缺失编译失败。
+5. **`@Protocol` 不是 `@JavascriptInterface`**。7.0.6 的桥类是 `@Protocol(name="CLIENT_XXX")`，
+   qcxs 文档里「找 `@JavascriptInterface`」的判据在这版不成立（那是 6.x 的写法）。
+6. **注入点的寄存器**：`SettingsActivity.onCreate` 是 `.registers 2`（locals=0），只能用 `p0`；
+   `AboutFragment.onViewCreated` 的 View 在 `p1`，但 `p1` 中途会被 `move-result-object` 复用，
+   所以必须插在 `invoke-super` 之后，不能插在方法尾部。
+
+### 8.3 回编保真度（已验证）
+
+`classes11.dex`：反编译 → 回编 → 再反编译，**9152 个 smali 文件逐个 SHA 相同**。
+dex 文件字节不同（baksmali 重排了指令顺序/常量池，差异 10899 字节 / 12 MB），
+但语义等价 —— 真机启动、签名校验、全部注入点、脱控点均正常，无 `VerifyError`。
 
 ### 更省事的替代路线（如果 smali 太难）
 
@@ -317,7 +364,60 @@ Application 注入的好处是**天然只有一个进程级入口**，不会像 
 
 ---
 
-## 9. 合规
+## 9. 真机实测记录（RMX3888 / Android 16，2026-12-03）
+
+装包：`adb -s d261e252 install -r -g -t dist\学习通-KSN-7.0.6.apk` → `Success`（同签名覆盖，登录态保留）
+
+### 9.1 验收四条 —— 全过
+
+| 项 | 结果 |
+| --- | --- |
+| 签名校验 | `E encrypt-jni: 验证通过` ✅ |
+| 启动落点 | 直入 `MainTabActivity`，未卡 SplashActivity ✅ |
+| exit-info | 只有 `reason=10 (USER REQUESTED) / FORCE STOP`（我自己 force-stop 造成的），**无 EXIT_SELF** ✅ |
+| pid 稳定 | 32126 → 12 秒后仍是 32126 ✅ |
+
+### 9.2 注入点逐项实测
+
+| 注入点 | logcat 实证 |
+| --- | --- |
+| A0 | `I KSN-APP : boot done in 2ms (smali 版)` |
+| A1 | `doAttach: glass tabBar ADDED host=DecorView barH=294 navH=56`<br>`glass tabBar built: 4 items (含 我)`<br>`switchTab → N via com.fanzhou.widget.FragmentTabHost` |
+| A2 | `hookSettings: 已挂兜底 KSN 入口按钮(设置页右下角)` |
+| A4 + A5 | `hookAboutView: 关 于 片 段 根 视 图 已 挂 接 ctx=com.chaoxing.mobile.settings.SettingsActivity` |
+| A6 | `INJECT wv found url=https://m.chaoxing.com/v3/h5/searchbox`<br>`JSI kaKsnBridge attached`<br>`INJECT boot -> "ok len=85513"`<br>`DUMP {"kind":"net-hook","url":"fetch+XHR hooked"}` |
+
+> `switchTab → 3` 这一条只在**玻璃底栏的点击回调**里，它能打出来就说明玻璃条确实建起来了
+> 并且可点（原生底栏已经被替换）。截图 `work/shot_mine2.png` 也能看到圆角玻璃胶囊底栏。
+
+**实测踩到的日志坑**：`logcat -d` 的默认缓冲区很小（这台机器只有 ~5700 行），
+App 启动几秒就把它冲掉了，所以我一开始以为 `KsnAttach` 没跑。
+正确做法是 `logcat -b all -d -s KSN`（all 缓冲区 + tag 过滤），或者先 `logcat -c` 再操作。
+**PowerShell 重定向 `> file` 还会破坏 UTF-8 中文**，建议直接 `adb shell 'logcat -b all -d -s KSN'`。
+
+### 9.3 考试脱控实测
+
+在 H5 考试/作业页由页面下发的监考指令，App 侧已全部失效：
+`CLIENT_SNAPSHOT` / `CLIENT_WEB_LIFECYCLE`（execute + onChanged）/ `CLIENT_MONITOR_TOP_VIEW` /
+`CLIENT_SCREEN_MONITOR` / `CLIENT_LIMIT_KEYBOARD` / `CLIENT_FACE_COLLECTION` 的 `execute` 都被清空，
+`hy5$a` 的前后台取证也清空。**验证方式**：静态（`tools/verify_apk.py` 从成品包反抽 dex 复查 23 项全过）
++ 真机（无 VerifyError/ClassNotFoundException/FATAL，页面功能正常）。
+
+> ⚠️ 边界（照抄 ANTICHEAT.md）：强制交卷**不在客户端**，它是 H5 页面自己发的 XHR，
+> 客户端只是取证方。所以「切屏不再被上报」能做到，「老师端看录像」做不到。
+
+### 9.4 回归测试
+
+```bash
+node tests\autofill_test.js     # 14/14
+python tests\test_tiku.py       # 18/18
+python tools\smali_patch.py --check   # 24/24
+python tools\verify_apk.py           # 23/23
+```
+
+---
+
+## 10. 合规
 
 仅供学习与研究。遵守学习平台用户协议与学校规范，使用后果自负。
 APK 内不含任何第三方密钥或卡密。
