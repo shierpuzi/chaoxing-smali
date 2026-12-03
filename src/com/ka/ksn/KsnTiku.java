@@ -288,7 +288,10 @@ public class KsnTiku {
         return null;
     }
 
-    /** 端点到 API base: 只填域名 → 补 https:// 和 /api/open/v1; 已带路径就原样用 */
+    /** 端点到 API base: 只填域名 → 补 https:// 和 /api/open/v1; 已带路径就原样用。
+     *  返回的 base **一定以 / 结尾**，调用方直接 base+"search/exact" 拼即可。
+     *  （这里曾经漏了这条：用户把端点填成 https://search.tikuhai.com/api/open/v1 时，
+     *    拼出 .../api/open/v1search/exact → 服务端 404 接口不存在。） */
     static String paidBase(String ep){
         String b=ep==null?"":ep.trim();
         if(b.length()==0) b=DEF_ENDPOINT;
@@ -297,6 +300,7 @@ public class KsnTiku {
         int scheme=b.indexOf("://");
         int from=scheme<0?0:scheme+3;
         if(b.indexOf("/",from)<0) b=b+DEF_PATH;    // 只给了 host → 补默认路径
+        if(!b.endsWith("/")) b=b+"/";              // 保证拼接点有斜杠
         return b;
     }
 
@@ -777,9 +781,14 @@ public class KsnTiku {
                 sb.append("付费卡密池: 未填 (留空则只走免费库/模型)\n");
             } else {
                 sb.append("付费卡密池: ").append(ks.size()).append(" 张\n");
+                // 必须用一道**真实存在**的题去试卡密。
+                // 以前这里用编造的 "KSN 题库连接测试"，服务端对不存在的题返回 NOT_FOUND，
+                // 于是不管卡密好坏都显示 404「接口不存在」，完全测不出卡密是否有效。
                 JSONObject body=new JSONObject();
-                body.put("stem","KSN 题库连接测试");
-                body.put("options",new JSONArray());
+                body.put("stem","中华人民共和国成立于哪一年");
+                JSONArray tOpts=new JSONArray();
+                tOpts.put("1945年"); tOpts.put("1949年"); tOpts.put("1978年"); tOpts.put("2000年");
+                body.put("options",tOpts);
                 body.put("type","single_choice");
                 int to=clamp(cfg.tikuTimeout,5,30);
                 for(int i=0;i<ks.size();i++){

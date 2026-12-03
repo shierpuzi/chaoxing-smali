@@ -14,10 +14,33 @@ import java.io.FileWriter;
 import org.json.JSONObject;
 public class KsnInject {
   public static final String TAG="KSN";
-  // 每 3s 在 宿 主 Activity 的 webview 上 注 入 隐 蔽 版 app.js + native Agnes/配 置/落 盘 桥,
-  // 让 考 试/作 业/讨 论(WebAppCommonViewer)页 App 自 己 自 动 答; 数 据 可 爬 取 到 文 件/dump
+  // 每个 Activity 只允许起一个注入循环。
+  // 原仓库是在学通 smali 的 onCreate 里调 start()，一个页面只调一次；
+  // 本融合版改成 ActivityLifecycleCallbacks 的 onActivityResumed 分发，同一个 Activity
+  // 每次回到前台都会再进一次 start()。如果不拦，每 resume 一次就多一个 Handler 循环，
+  // 最终 N 个循环同时 evaluateJavascript / 抢着注入，把页面拖死。
+  // 这里用 IdentityHashMap 记「这个 Activity 已经起过循环」，并在 destroy 时移除。
+  private static final java.util.Set<android.app.Activity> sStartedActivities=
+      java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<android.app.Activity,Boolean>());
+
+  /** Activity 销毁时清掉标记，下次进来还能重新起循环。由 KsnApp 的生命周期分发调用。 */
+  public static void forget(android.app.Activity a){
+    if(a==null) return;
+    try{ sStartedActivities.remove(a); }catch(Throwable t){}
+  }
+
   public static void start(final Context ctx){
     if(ctx!=null){ try{ if(appCtx==null) appCtx=ctx.getApplicationContext(); }catch(Throwable t){} if(ctx instanceof android.app.Activity) curActivity=(android.app.Activity)ctx; }
+    // 同一个 Activity 只起一个循环（幂等）
+    if(ctx instanceof android.app.Activity){
+      final android.app.Activity act=(android.app.Activity)ctx;
+      synchronized(sStartedActivities){
+        if(!sStartedActivities.add(act)){
+          Log.i(TAG,"INJECT start 跳过: 该 Activity 已有注入循环 "+act.getClass().getName());
+          return;
+        }
+      }
+    }
     Log.i(TAG,"INJECT start ctx="+(ctx==null?"null":ctx.getClass().getName())+" isAct="+(ctx instanceof android.app.Activity));
     final Handler h=new Handler(Looper.getMainLooper());
     final boolean isAct = ctx instanceof android.app.Activity;
@@ -56,6 +79,7 @@ public class KsnInject {
   public static Context appCtx;   // app 级 兜 底 上 下 文 (KsnBridge 的 mCtx 偶 为 null 时 用 它 读 配 置/发 通 知)
   public static android.app.Activity curActivity;   // 最 近 活 动 Activity (自 动 重 登 用)
   private static boolean reloginTried=false;
+  private static boolean sReloginLogged=false;   // 登录页命中日志只打一次 (诊断用)
   /** 被 踢 到 登 录 页 时 自 动 填 账 号/密 码 + 点 登 录 (设 置 里 预 填, 只 存 本 地 ksn_user.json).
    *  在 登 录 页 onResume 由 smali 调 用. 按 资 源 id et_account/et_password/btn_login 精 确 填. */
   public static void reloginTick(android.app.Activity a){
@@ -63,6 +87,14 @@ public class KsnInject {
     curActivity=a;
     try{
       com.ka.ksn.KsnAgnes.Cfg c=com.ka.ksn.KsnAgnes.load(appCtx!=null?appCtx:a);
+      // 诊断: 登录页命中分支 C 必须留痕，否则「自动重登没生效」无法判断是
+      //   (a) 分发器没命中 isLogin 还是 (b) 命中了但 autoRelogin 关着。
+      // 只在轮询首轮打一次，避免 20 轮刷屏。
+      if(!sReloginLogged){
+        sReloginLogged=true;
+        Log.i(TAG,"自动重登: 命中登录页 "+a.getClass().getName()
+            +" autoRelogin="+c.autoRelogin+" 账号已填="+(c.loginAccount!=null && c.loginAccount.length()>0));
+      }
       if(!c.autoRelogin || c.loginAccount==null || c.loginAccount.length()==0){ reloginTried=false; return; }
       if(reloginTried) return;   // 一 次 只 试 一 轮, 防 重 复 填
       reloginTried=true;
@@ -84,13 +116,24 @@ public class KsnInject {
       new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable(){ public void run(){ reloginTried=false; } }, 6000);
     }catch(Throwable t){ Log.i("KSN","relogin err "+t); reloginTried=false; }
   }
-  /** 跳 登 录 页 后 轮 询 自 动 重 登: 每 1.5s 试 一 次 reloginTick, 共 ~30s (表 单 一 上 来 就 填 好 点 登 录) */
+  /** 跳 登 录 页 后 轮 询 自 动 重 登: 每 1.5s 试 一 次 reloginTick, 共 ~30s (表 单 一 上 来 就 填 好 点 登 录)
+   *
+   *  BUGFIX: 原实现是 this.run() 同步自递归 —— 20 轮在 UI 线程上一次性跑完，
+   *  而 reloginTick 里会做 getIdentifier/网络调用，等于把主线程卡死（登录页白屏/ANR 风险）。
+   *  文档写的是「每 1.5s 试一次」，实现却没延迟。改成 postDelayed 真异步轮询。 */
   public static void reloginPoll(final android.app.Activity a){
     if(a==null) return;
-    new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable(){
+    sReloginLogged=false;   // 每次新进登录页都重新打一次诊断
+    final android.os.Handler h=new android.os.Handler(android.os.Looper.getMainLooper());
+    h.post(new Runnable(){
       int n=0;
       @Override public void run(){
-        try{ reloginTick(a); n++; if(n<20 && !a.isFinishing()) this.run(); }catch(Throwable t){}
+        try{
+          if(a.isFinishing()) return;
+          reloginTick(a);
+          n++;
+        }catch(Throwable t){}
+        if(n<20 && !a.isFinishing()) h.postDelayed(this, 1500);
       }
     });
   }
