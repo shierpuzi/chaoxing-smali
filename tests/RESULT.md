@@ -1,9 +1,12 @@
 # 零 smali 改动版 · 分发器系统测试报告
 
+> **本文性质**：测试报告。记录零 smali 改动版（`onActivityResumed` 运行时分发）的
+> 逐分支实测结果、发现的缺陷与修复复验记录，证据均在本地 `tests/evidence/`（该目录不入库）。
+> 该版本与 smali 注入版是并行实现，报告随本仓库一并保留，便于两条路线对照。
+>
 > 被测对象：`dist/学习通-KSN-7.0.6.apk`（学习通 7.0.6 + KSN 融合包）
 > 测试设计：`tests/DISPATCHER_TEST.md`（T1–T8 矩阵）
 > 测试日期：2026-12-03
-> 测试人：qa-tester
 
 本报告针对**最大的交付风险**：原仓库在学通 smali 里逐点插调用（作者逐项测过），
 本融合版改成「只挂 Application 子类 + `onActivityResumed` 运行时分发」，
@@ -15,7 +18,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 真机 | `<真机序列号>` <真机机型> / Android 16 / 1264×2780 @560dpi |
+| 真机 | Android 16 / 1264×2780 @560dpi |
 | 模拟器 | `emulator-5554` arm64 Android 8.1（可 root，用于破坏性测试） |
 | APK SHA256（修复前基线） | `2841A41A9B35D9F9EA9184BCA52BCACD2D18E87CFC1B04449A9D0F4DD2B6AC55` |
 | APK SHA256（修复后交付） | `1973E6D21900CBE42D1D0A6B2CE768AE2D88C6F72707A434F66A2DE879B86CBF` |
@@ -121,7 +124,7 @@
 并做了答题回填。该作业列表当前为空（「暂无作业」），所以回填的是刷新型控件，
 但**注入链路本身已完整闭环**。
 
-> 说明：`T6` 的「自动答题面板」在真实作业内容上未取得验证——用户账号下该课程
+> 说明：`T6` 的「自动答题面板」在真实作业内容上未取得验证——测试账号下该课程
 > 作业列表为空，真机链接 `mooc-ans/mooc2/work/view?...` 因 `WebAppViewerActivity`
 > 未导出（`not exported from uid 10443`）无法用 adb 直达，且真机为 production build
 > 无法 `adb root`。此项标记为**部分验证**：注入/桥/net-hook 全部 PASS，
@@ -196,7 +199,7 @@ uiautomator dump 计数：`KSN` 文本节点 **= 1 个**（`bounds=[998,2290][12
 
 ### 复现方法
 
-按任务要求用 `tools/build_apk.py` **不传 `--lgdex` / `--ksdex`** 造缺 `assets/ksn/lg.dex` 的包：
+用 `tools/build_apk.py` **不传 `--lgdex` / `--ksdex`** 造缺 `assets/ksn/lg.dex` 的包：
 
 ```powershell
 python tools\build_apk.py --src dumps\7.0.6\chaoxing-7.0.6-patched.apk `
@@ -236,7 +239,7 @@ python tools\build_apk.py --src dumps\7.0.6\chaoxing-7.0.6-patched.apk `
 界面证据 `tests/evidence/T2-fixed-home.png`：**原生底栏 4 格（Home/Messages/Notes/Me）完整显示**，
 App 未崩溃（logcat 无 `FATAL` / `ANR in com.chaoxing`）。
 
-**T2 PASS**：修复前用户报的「底栏整条消失」已确认不复现，且异常刷屏问题一并解决。
+**T2 PASS**：此前反馈的「底栏整条消失」已确认不复现，且异常刷屏问题一并解决。
 
 ---
 
@@ -279,7 +282,7 @@ App 未崩溃（logcat 无 `FATAL` / `ANR in com.chaoxing`）。
      每次 `reloginPoll` 重置标记，所以每个登录页生命周期恰好一条。
 - **复验**：见下方 §4.1。
 
-### 缺陷 3（提示性）· `paidBase` 斜杠 —— **已由 lead 修复，本次回归确认**
+### 缺陷 3（提示性）· `paidBase` 斜杠 —— **已修复，本次回归确认**
 
 - 详见 §5，实测 `https://search.tikuhai.com/api/open/v1` 正确规范化为 `.../api/open/v1/`，
   不再拼出 `v1search/exact`，未出现 `404 接口不存在`。
@@ -322,13 +325,13 @@ App 未崩溃（logcat 无 `FATAL` / `ANR in com.chaoxing`）。
 18:28:15.986 I/KSN-TIKU( 9521): 卡密池状态: #1 <卡密>… 当前
 ```
 
-- **免费库 PASS**：`HTTP 200 · code=1 命中 [1949年]` —— 正是任务要求的 `code=1 命中`
+- **免费库 PASS**：`HTTP 200 · code=1 命中 [1949年]` —— 正是预期的 `code=1 命中`
 - **卡密 PASS**：`OK 可用` —— 说明卡密有效、端点和鉴权都对（不是 401/402/额度耗尽）
 - **端点补全 PASS**：只填 `search.tikuhai.com` 时自动补成 `https://search.tikuhai.com/api/open/v1/`（带尾斜杠）
 
 ### 5.2 paidBase 回归（端点填「带路径」写法）
 
-按任务要求把端点**改成带路径**的 `https://search.tikuhai.com/api/open/v1`（截图 `R-endpoint-set.png`
+把端点**改成带路径**的 `https://search.tikuhai.com/api/open/v1`（截图 `R-endpoint-set.png`
 显示输入框为 `https://sear...i/open/v1`），再测：
 
 ```
@@ -380,8 +383,8 @@ App 未崩溃（logcat 无 `FATAL` / `ANR in com.chaoxing`）。
 
 | 项 | 原因 |
 | --- | --- |
-| **T6 真实作业答题** | 用户账号下相关课程「作业/考试」列表为空（`暂无作业`）。任务给的深链 `mooc-ans/mooc2/work/view?...` 无法用 adb 直达：`WebAppViewerActivity` 未导出（`Permission Denial: not exported from uid 10443`），且真机为 production build，`adb root` 被拒（`adbd cannot run as root in production builds`）。<br>**注入链路（INJECT start / JSI / boot ok / net-hook）已全部用真实 `WebAppCommonViewer` 验证 PASS**，仅「真实题目内容识别」未测。 |
-| **T7 自动重登真实填表** | 需要开启 `autoRelogin` 并提供真实账号密码。模拟器无登录态；真机退出登录会丢登录态（任务明确要求先问用户），故未执行。分支 C 的**命中**与**默认不动**已验证。 |
+| **T6 真实作业答题** | 测试账号下相关课程「作业/考试」列表为空（`暂无作业`）。`mooc-ans/mooc2/work/view?...` 深链无法用 adb 直达：`WebAppViewerActivity` 未导出（`Permission Denial: not exported from uid 10443`），且真机为 production build，`adb root` 被拒（`adbd cannot run as root in production builds`）。<br>**注入链路（INJECT start / JSI / boot ok / net-hook）已全部用真实 `WebAppCommonViewer` 验证 PASS**，仅「真实题目内容识别」未测。 |
+| **T7 自动重登真实填表** | 需要开启 `autoRelogin` 并提供真实账号密码。模拟器无登录态；真机退出登录会丢登录态（真机已登录真实账号，故未执行销毁性操作）。分支 C 的**命中**与**默认不动**已验证。 |
 | **真机 T2 降级** | 需卸载重装（换签名），真机已登录真实账号，卸载会丢登录态。已在模拟器完成等价验证。 |
 | 模型接口实际答题效果 | 需要用户自己的有效 API Key 额度；本次只验证了连通性入口，未跑真实问答。 |
 
@@ -396,10 +399,10 @@ App 未崩溃（logcat 无 `FATAL` / `ANR in com.chaoxing`）。
 | `KsnAttach.java` | 新增 `sLoaderDead` 降级锁定；`ensureGlassLoader` 失败只记一条摘要日志；重试链检测 `sLoaderDead` 提前收链 |
 | `KsnInject.java` | `reloginPoll` 由同步自递归改为 `postDelayed(1500)` 异步轮询；新增 `sReloginLogged` 登录页命中诊断日志 |
 
-构建与复验：
+构建与复验（零 smali 版工作目录）：
 
 ```powershell
-python D:\text\chaoxing-fusion\build_all.py
+python build_all.py
 # 产物 dist/学习通-KSN-7.0.6.apk（312.5 MB）
 ```
 
@@ -409,7 +412,8 @@ python D:\text\chaoxing-fusion\build_all.py
 
 ## 9. 文件索引
 
-所有证据在 `tests/evidence/`：
+所有证据在 `tests/evidence/`（该目录不入库——logcat 截图与 uiautomator dump 里含真实账号、
+课程名与界面信息，已在 `.gitignore` 中排除）。下列文件名便于持有本地副本时对照复核：
 
 - 冷启动：`R-T1-coldstart.log`、`R-T1-home-after-coldstart.png`
 - 设置分支：`R-T3-settings.png`、`R-T4-ksnsettings.png`
@@ -422,9 +426,9 @@ python D:\text\chaoxing-fusion\build_all.py
 
 ---
 
-## 10. T6 真实作业实测（用户提供入口后补测）· 发现 4 个答题质量缺陷
+## 10. T6 真实作业实测（拿到真实入口后补测）· 发现 4 个答题质量缺陷
 
-用户提供真实入口后，在「<课程名> → 作业/考试 → **作业2 <作业名>**」
+拿到真实课程入口后，在「<课程名> → 作业/考试 → **作业2 <作业名>**」
 （24 题：单选 12 + 简答 12）上完成了闭环实测。**注入链路全部正常，但答题质量有严重问题。**
 
 ### 10.1 注入链路（PASS）
@@ -476,7 +480,7 @@ python D:\text\chaoxing-fusion\build_all.py
 - **修复**：`KsnAgnes.tikuValueFitsType()` 按题型校验，选择题必须能解析出 A–H 字母，
   否则丢弃该条并回落模型重答。
 
-### 10.6 用户提出的两个问题 · 实测结论
+### 10.6 两个行为疑问 · 实测结论
 
 **Q1「是不是已经选过的选项不会再选一次？」**
 不是。同页重复点击是生效的，学通按最后一次点击为准；`T6-q8-check.png` 与

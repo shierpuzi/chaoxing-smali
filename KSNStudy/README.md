@@ -12,11 +12,8 @@
 
 <div align="center">
 
-[![Stars](https://img.shields.io/github/stars/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Stars&style=for-the-badge&color=yellow)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/stargazers)
-[![Forks](https://img.shields.io/github/forks/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Forks&style=for-the-badge&color=green)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/forks)
-[![Watchers](https://img.shields.io/github/watchers/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Watch&style=for-the-badge&color=blue)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/watchers)
-[![Issues](https://img.shields.io/github/issues/phamcucpqrwbbnposhmn96-ui/KSNStudy?label=Issues&style=for-the-badge&color=orange)](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/issues)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](#许可)
+[![Platform](https://img.shields.io/badge/Platform-Android%207.0%2B-green?style=for-the-badge)](#)
 
 </div>
 
@@ -42,6 +39,13 @@
 ---
 
 ## 📖 简介
+
+> **来源说明**：本源码源自 KSN 注入框架（原作者 `KASINWAVL`）。
+> 原始仓库 `phamcucpqrwbbnposhmn96-ui/KSNStudy` 已删除，当前源码转存自
+> [xiaosai08/KSNStudy](https://github.com/xiaosai08/KSNStudy) 与
+> [xiaobo121388/KSNStudy](https://github.com/xiaobo121388/KSNStudy)。
+> 本仓库在其基础上增加了题库检索层、smali 注入方案与若干修复，
+> 详见上层目录的 `README.md` 与 `ORIGINAL-BUGS.md`。
 
 本助手是一个**注入到「学习通」App 进程内部**的学习增强模块。它以「多一层 dex + 一层本地推理引擎」的形式挂在学通的 WebView 之上，接管**题目识别 → 答案生成 → 页面操作 → 签到流程**的整条链路。
 
@@ -149,7 +153,7 @@ docs/ANALYSIS.md          逆向分析笔记 (学习通 签到 / 考试 协议 +
 docs/TIKU.md              题库层说明 (答案优先级 / 卡密池 / 答案映射 / 批格式假设)
 ```
 
-> 引擎 dex / 原生库 / 构建产物**不入库**（体积大、含逆向产物），仅源码与文档公开；APK 走 [Releases](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/releases)。
+> 引擎 dex / 原生库 / 构建产物**不入库**（体积大、含逆向产物），仅源码与文档公开；APK 需自行构建，仓库不提供成品包。
 
 ---
 
@@ -388,7 +392,7 @@ ART 对 dex 内部类引用走的是**定义它的加载器**。必须让那个 
 
 ## 📦 版本与更新
 
-- **获取最新**：[Releases（保留历史版本）](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy/releases/latest)
+- **版本**：版本号形如 `6.7.2.167`（`versionCode` 递增），更新器按数字段比较
 - **App 内更新**：「关于 → 检出」自动拉取最新、对比本机版本、一键下载 + 安装。
 - 版本号形如 `6.7.2.172`（`versionCode` 递增），更新器按数字段比较。
 
@@ -529,6 +533,6 @@ MIT —— 详见仓库 `LICENSE`。
 
 <sub>Made with ❤️ by the 学习通 · 学习助手 team</sub>
 
-[⭐ 如果有帮助，欢迎 Star 支持一下](https://github.com/phamcucpqrwbbnposhmn96-ui/KSNStudy) · [↑ 返回顶部](#)
+[↑ 返回顶部](#)
 
 </div>
