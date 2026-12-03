@@ -1,0 +1,12 @@
+/work/
+/dumps/
+/ref_qcxs/
+/ref_xiaosai08/
+/KSN_deploy/
+/_skill/
+/dist/
+*.log
+/work/repack/build-*
+/work/ksnbuild/classes/
+/dist/generated-*
+*.log

@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""KsnTiku 端到端功能测试。
+
+不是「能不能编译」，而是真的把 KsnTiku 的**匹配算法**（答案原文 → 选项字母）
+原样实现一遍，喂真实题库响应，检查：
+  1. 免费库命中 → 能不能拿到字母
+  2. 付费库 ai_generated=false 的答案 → 能不能拿到字母
+  3. ai_generated=true → 必须被拒收（返回 None，交模型兜底）
+  4. 答案对不上任何选项 → 必须返回 None（宁可不选，绝不瞎选）
+  5. paidBase 各种端点写法 → 拼出来的 URL 必须一致且正确
+
+Java 侧 _norm / similarity / matchOptions 的语义在这里 1:1 复刻。
+"""
+import json
+import sys
+import unicodedata
+import urllib.request
+
+PAID_KEY = '<卡密>'
+PAID_BASE = 'https://search.tikuhai.com/api/open/v1/'
+FREE = 'https://cx.icodef.com/wyn-nb?v=4'
+
+PASS, FAIL = [], []
+
+
+def check(name, cond, detail=''):
+    (PASS if cond else FAIL).append(name)
+    print(('  PASS ' if cond else '  FAIL ') + name + (('  ' + detail) if detail else ''))
+
+
+# ---------------- Java 侧算法复刻 ----------------
+
+def norm(s):
+    """对齐 KsnTiku/JAVA 的归一：去空白标点、去 A. 前缀、小写、img 只留 src。"""
+    if not s:
+        return ''
+    t = str(s)
+    import re
+    t = re.sub(r'<img\s+src=["\']?([^"\'>\s]+).*?>', r'\1', t, flags=re.I)
+    t = re.sub(r'<[^>]+>', '', t)
+    t = re.sub(r'&[a-z]+;', '', t, flags=re.I)
+    t = re.sub(r'^\s*[a-zA-Z]\s*[.．、:：\])]\s*', '', t)
+    t = re.sub(r'[\s\u00a0]+', '', t)
+    t = re.sub(r'[,.，。、：；？！"\'“”‘’「」【】《》（）()\[\]{}<>]', '', t)
+    return t.lower()
+
+
+def lev(a, b):
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
+def similarity(l, r):
+    if not l or not r:
+        return 0
+    if l == r:
+        return 100
+    return round((1 - lev(l, r) / max(len(l), len(r))) * 100)
+
+
+JUDGE_TRUE = ('对', '正确', '是', '√', 't', 'true', 'right', 'a')
+JUDGE_FALSE = ('错', '错误', '否', '×', 'x', 'f', 'false', 'wrong', 'b')
+
+
+def match_options(values, opts, threshold=85):
+    """values: 题库答案片段; opts: [{'L':'A','T':'选项文字'}] → 'A'/'AC'/None"""
+    if not values or not opts:
+        return None
+    letters = set()
+    for v in values:
+        if v is None:
+            continue
+        if isinstance(v, bool):
+            want = JUDGE_TRUE if v else JUDGE_FALSE
+            for o in opts:
+                n = norm(o['T'])
+                if n in want:
+                    letters.add(o['L'])
+                    break
+            continue
+        v = str(v).strip()
+        if not v:
+            continue
+        # 1) 直接是字母
+        import re
+        if re.fullmatch(r'[A-Ha-h]{1,8}', v):
+            for ch in v.upper():
+                if ch in [o['L'] for o in opts]:
+                    letters.add(ch)
+            continue
+        nv = norm(v)
+        # 2) 判断题真值
+        if nv in JUDGE_TRUE:
+            for o in opts:
+                if norm(o['T']) in JUDGE_TRUE:
+                    letters.add(o['L'])
+                    break
+            continue
+        if nv in JUDGE_FALSE:
+            for o in opts:
+                if norm(o['T']) in JUDGE_FALSE:
+                    letters.add(o['L'])
+                    break
+            continue
+        # 3) 正文比对 + 相似度
+        best, best_sc = None, -1
+        for o in opts:
+            no = norm(o['T'])
+            if no == nv:
+                best, best_sc = o, 100
+                break
+            sc = similarity(no, nv)
+            if sc > best_sc:
+                best, best_sc = o, sc
+        if best is not None and best_sc >= threshold:
+            letters.add(best['L'])
+    return ''.join(sorted(letters)) if letters else None
+
+
+# ---------------- HTTP ----------------
+
+def free_call(stem):
+    import urllib.parse
+    data = urllib.parse.urlencode({'question': stem}).encode()
+    req = urllib.request.Request(FREE, data=data, method='POST',
+                                 headers={'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8'})
+    env = json.loads(urllib.request.urlopen(req, timeout=25).read().decode('utf-8', 'ignore'))
+    if env.get('code') != 1:
+        return None
+    return [x.strip() for x in str(env.get('data') or '').split('#') if x.strip()]
+
+
+def paid_call(path, payload):
+    req = urllib.request.Request(PAID_BASE + path,
+                                 data=json.dumps(payload, ensure_ascii=False).encode(),
+                                 method='POST',
+                                 headers={'Content-Type': 'application/json',
+                                          'X-Consumer-Token': PAID_KEY})
+    return json.loads(urllib.request.urlopen(req, timeout=25).read().decode('utf-8', 'ignore'))
+
+
+def paid_solve(stem, opts, qtype, allow_ai=False):
+    """复刻 KsnTiku.paidValues 的判定：ai_generated 拒收 → None"""
+    r = paid_call('search/exact', {'stem': stem, 'options': opts, 'type': qtype})
+    if not r.get('success'):
+        return None, 'api_fail'
+    d = r.get('data') or {}
+    if not d.get('items'):
+        return None, 'miss'
+    if d.get('ai_generated') and not allow_ai:
+        return None, 'rejected_ai'
+    vals = (d['items'][0].get('answer') or {}).get('values')
+    return vals, 'hit'
+
+
+def main():
+    print('\n=== 1) paidBase 端点拼接 ===')
+    for given, want in [
+        ('', 'https://search.tikuhai.com/api/open/v1/'),
+        ('search.tikuhai.com', 'https://search.tikuhai.com/api/open/v1/'),
+        ('https://search.tikuhai.com/api/open/v1', 'https://search.tikuhai.com/api/open/v1/'),
+        ('https://search.tikuhai.com/api/open/v1/', 'https://search.tikuhai.com/api/open/v1/'),
+        ('https://search.tikuhai.com', 'https://search.tikuhai.com/api/open/v1/'),
+    ]:
+        # 复刻修好之后的 paidBase
+        b = (given or '').strip() or 'search.tikuhai.com'
+        if not b.startswith('http://') and not b.startswith('https://'):
+            b = 'https://' + b
+        while b.endswith('/'):
+            b = b[:-1]
+        scheme = b.find('://')
+        frm = 0 if scheme < 0 else scheme + 3
+        if b.find('/', frm) < 0:
+            b += '/api/open/v1'
+        if not b.endswith('/'):
+            b += '/'
+        check('paidBase(%r)' % given, b == want, b)
+
+    print('\n=== 2) 免费库 ===')
+    stem = '中华人民共和国成立于哪一年'
+    opts = [{'L': 'A', 'T': '1945年'}, {'L': 'B', 'T': '1949年'},
+            {'L': 'C', 'T': '1978年'}, {'L': 'D', 'T': '2000年'}]
+    vals = free_call(stem)
+    check('免费库有响应', vals is not None, str(vals))
+    if vals:
+        letter = match_options(vals, opts)
+        check('免费库答案映射到字母', letter == 'B', 'vals=%s → %s' % (vals, letter))
+
+    print('\n=== 3) 付费库 authoritative 命中 ===')
+    r = paid_call('search/exact', {'stem': '中国现存最早的一部完整的农书是',
+                                   'options': ['《齐民要术》', '《农政全书》', '《天工开物》', '《本草纲目》'],
+                                   'type': 'single_choice'})
+    d = r.get('data') or {}
+    ai = d.get('ai_generated')
+    check('题库收录题 ai_generated=False', ai is False, 'ai=%s' % ai)
+    if d.get('items'):
+        vals = d['items'][0]['answer']['values']
+        opts2 = [{'L': 'A', 'T': '《齐民要术》'}, {'L': 'B', 'T': '《农政全书》'},
+                 {'L': 'C', 'T': '《天工开物》'}, {'L': 'D', 'T': '《本草纲目》'}]
+        letter = match_options(vals, opts2)
+        check('题库原文 → 选项字母', letter == 'A', 'vals=%s → %s' % (vals, letter))
+
+    print('\n=== 4) ai_generated=true 必须拒收 ===')
+    vals, why = paid_solve('1949年中华人民共和国成立', ['对', '错'], 'true_false')
+    check('AI 答案被拒收', vals is None and why == 'rejected_ai', why)
+
+    print('\n=== 5) 答案对不上选项 → 宁可不选 ===')
+    # 题库说答案是「积分图」，但选项里没有类似内容 → 必须 None
+    opts3 = [{'L': 'A', 'T': '完全不相干的甲'}, {'L': 'B', 'T': '完全不相干的乙'}]
+    letter = match_options(['积分图'], opts3)
+    check('低于阈值不瞎选', letter is None, str(letter))
+    # 但相似度够高要能命中
+    opts4 = [{'L': 'A', 'T': '积分图'}, {'L': 'B', 'T': '微分图'}]
+    letter = match_options(['积分图'], opts4)
+    check('完全一致能命中', letter == 'A', str(letter))
+
+    print('\n=== 6) 判断题/多选题 ===')
+    check('bool true → 对', match_options([True], [{'L': 'A', 'T': '对'}, {'L': 'B', 'T': '错'}]) == 'A')
+    check('bool false → 错', match_options([False], [{'L': 'A', 'T': '对'}, {'L': 'B', 'T': '错'}]) == 'B')
+    check('"正确" → 对', match_options(['正确'], [{'L': 'A', 'T': '对'}, {'L': 'B', 'T': '错'}]) == 'A')
+    check('多选 AC', match_options(['A', 'C'], [{'L': 'A', 'T': 'x'}, {'L': 'B', 'T': 'y'}, {'L': 'C', 'T': 'z'}]) == 'AC')
+    check('多选原文两段',
+          match_options(['甲项', '丙项'], [{'L': 'A', 'T': '甲项'}, {'L': 'B', 'T': '乙项'}, {'L': 'C', 'T': '丙项'}]) == 'AC')
+
+    print('\n=== 7) 未收录题 → 不返回假答案 ===')
+    vals, why = paid_solve('一定不存在的题目ZZZQQQ99999', ['A', 'B'], 'single_choice')
+    check('未收录返回 miss', vals is None and why == 'miss', why)
+
+    print('\n' + '=' * 50)
+    print('通过 %d / %d' % (len(PASS), len(PASS) + len(FAIL)))
+    if FAIL:
+        print('失败:')
+        for f in FAIL:
+            print('  - ' + f)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
