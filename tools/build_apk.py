@@ -39,6 +39,8 @@ def main():
     ap.add_argument('--appjs', required=True)
     ap.add_argument('--appjs-name', default='app.js')
     ap.add_argument('--dex-name', default='classes15.dex')
+    ap.add_argument('--replace', nargs='*', default=[], metavar='ENTRY=PATH',
+                    help='整条目替换，如 classes8.dex=work/patched/classes8.dex（smali 版回编后放回）')
     ap.add_argument('--lgdex', default=None,
                     help='液态玻璃库 dex → assets/ksn/lg.dex（KsnAttach 运行时抽出来加载）')
     ap.add_argument('--ksdex', default=None,
@@ -61,6 +63,18 @@ def main():
     if args.dex_name in names:
         sys.exit('%s 已存在，拒绝覆盖' % args.dex_name)
 
+    # --replace：整条目替换（smali 版把回编的 classes8/9/10/11 放回原位）
+    repl = {}
+    for kv in args.replace:
+        entry, path = kv.split('=', 1)
+        if entry not in names:
+            sys.exit('要替换的条目不存在: %s' % entry)
+        data = open(path, 'rb').read()
+        if entry.endswith('.dex') and data[:4] != b'dex\n':
+            sys.exit('%s 不是合法 dex' % path)
+        repl[entry] = data
+        print('[i] replace %s ← %s (%d B)' % (entry, os.path.basename(path), len(data)))
+
     asset_entry = 'assets/' + args.appjs_name
     stats = {'entries': 0, 'so': 0}
 
@@ -71,6 +85,8 @@ def main():
                 data = man
             elif name == asset_entry:
                 data = appjs          # 覆盖已有 app.js（基底里一般没有）
+            elif name in repl:
+                data = repl[name]     # 回编的 dex 放回原位
             else:
                 data = src.read(name)
 
