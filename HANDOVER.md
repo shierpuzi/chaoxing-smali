@@ -1,54 +1,63 @@
-# 交接：学习通 7.0.6 · 非零 smali 改动版
+# 学习通 7.0.6 · smali 注入版
 
-> ⚠️ **动手前先读 [`ORIGINAL-BUGS.md`](./ORIGINAL-BUGS.md)** ——
-> 那里记录了原仓库本身就有、或一碰真机就暴露的 **17 个缺陷**（全选A、跳题、
-> 选择器不匹配、题库策略错误……）。这些 bug 会让「注入点明明对了却什么都不做」，
-> 不先看会浪费大量时间怀疑自己。本工作区的 `KSNStudy` 已包含全部修复。
+> **开发手记**：记录这条路的思路、踩过的坑、以及真机实测结果。
+> 想先了解项目做了什么，看 [README](./README.md)；想复现构建，看 [§4](#4-构建链路)。
 >
->
-> 本工作区为**新会话**准备，目标是做「**改动 smali**」的版本（沿用原仓库注入思路）。
-> 之前那条「零 smali 改动」的路线在 `D:\text\chaoxing-fusion`，结论与踩坑都在下面，
-> 可复用的东西已全部复制到本目录。
+> 如果只读一节，建议读 [§8.2 改 smali 踩到的坑](#82-改-smali-时踩到的坑脚本已内置处理)——
+> 那几个坑每一个都会让排查方向跑偏成「注入点找错了」，而实际上注入点是对的。
 
 ---
 
-## 0. 一句话背景
+## 0. 项目背景
 
-把 **KSNStudy**（学习通注入增强框架）和一套自写**题库脚本**（免费库 + 付费卡密池 + 模型兜底）
-融合，打进**学习通 7.0.6 脱壳重打包包**。
+把 [KSNStudy](https://github.com/xiaosai08/KSNStudy)（学习通注入增强框架）和一套自写的
+**题库检索层**（免费库 + 付费卡密池 + 模型兜底）融合，打进**学习通 7.0.6 脱壳重打包包**。
 
-上一版的注入方式是「只改 manifest 的 `android:name` 指向一个 Application 子类」，
-**一行 smali 都没改**。运行时分发逻辑已通过真机验证，但用户希望另做一版**按原仓库思路改 smali**
-的版本——好处是注入时机与原作者完全一致（`onCreate` 内、视图未就绪时调用），
-不依赖运行时类名字符串匹配，更贴近原版的成熟度。
+注入方式有两条路线：
+
+| 路线 | 做法 | 取舍 |
+| --- | --- | --- |
+| 零 smali 改动 | 只改 manifest 的 `android:name` 指向 Application 子类，靠 `onActivityResumed` 运行时分发 | 换版本不怕类名变，但注入时机晚、依赖运行时类名匹配 |
+| **本仓库（smali）** | 在 `onCreate` 等注入点直接插 `invoke-static` | 注入时机与原作者一致（视图未就绪时调用），代价是换版本要重新定位 |
+
+本项目走后者。24 处补丁全部定义在 `tools/smali_patch.py` 里，可复现、可回退。
+
+> 另有一条「零 smali 改动」的技术路线（靠 `onActivityResumed` 运行时分发），
+> 其分发器测试结论见 [`tests/RESULT.md`](./tests/RESULT.md)，可作为两条路线的对照。
 
 ---
 
-## 1. 目录清单
+## 1. 目录结构
 
 ```
-D:\text\chaoxing-smali\
-├── HANDOVER.md                  ← 本文件
+chaoxing-smali\
+├── README.md                    项目说明 + 致谢
+├── HANDOVER.md                  本文件（开发手记）
+├── ORIGINAL-BUGS.md             原仓库 17 条真机实测缺陷档案
+├── HANDOFF-observations.md      另一条路线的对照观察（答题逻辑视角）
 ├── build_all.py                 一键构建（javac→d8→组装→zipalign→签名）
 ├── tools\
+│   ├── smali_patch.py           ★ 24 处 smali 补丁的声明式定义
+│   ├── smali_build.py           反编译 → 打补丁 → 回编
+│   ├── verify_apk.py            从成品 APK 反抽 dex 复查 23 项
 │   ├── build_apk.py             往脱壳基底包注入 dex/assets/so（保留原压缩方式）
 │   ├── axml_add_ksn.py          往二进制 manifest **追加** KSN 组件声明
 │   ├── axml_rename.py           只改 package/authorities/权限，不碰类名（共存包名用）
-│   └── locate_points.py         ★ 生成「注入点类 → dex 编号」表（smali 版必备）
-├── KSNStudy\                    框架源码（git 仓库，已含题库层 + 零smali版改动）
-│   └── src\com\ka\ksn\*.java    18 个源文件
+│   └── locate_points.py         生成「注入点类 → dex 编号」表
+├── KSNStudy\                    框架源码（24 个 Java + app.js）
 ├── build\stub\                  javac 编译期桩类（不进 dex）
 ├── tests\
-│   ├── test_tiku.py             题库算法端到端测试（真实接口，18/18 通过）
+│   ├── test_tiku.py             题库算法端到端测试（真实接口）
+│   ├── autofill_test.js         选项填充回归测试（14 项）
 │   ├── DISPATCHER_TEST.md       零smali版分发器测试矩阵
-│   └── RESULT.md                （qa-tester 产出，看有没有）
-├── dumps\
+│   └── RESULT.md                零smali版分发器测试报告
+├── dumps\                       ← 本地专属，不入库（见下方说明）
 │   ├── 7.0.6\
 │   │   ├── chaoxing-7.0.6-patched.apk   ★ 脱壳基底包（296.9 MB）
 │   │   └── classes.dex … classes14.dex  已拆好的 14 个 dex
 │   ├── 6.7.4\                   备用版本（同样有 patched.apk + dex）
 │   └── ref672\                  6.7.2 官方原包 + 改好的成品（参考）
-├── work\
+├── work\                        ← 本地专属，不入库
 │   ├── lg\                      ★ 液态玻璃库（AAR + 拆出的 dex + so）
 │   │   ├── liquidglass-v2.0.11.aar     JitPack 原始 AAR
 │   │   ├── aar\                        AAR 解开（classes.jar、jni/*.so、res）
@@ -57,31 +66,36 @@ D:\text\chaoxing-smali\
 │   │   └── kotlin-stdlib.jar
 │   ├── repack\AndroidManifest_*.xml   ★ 已改好的 manifest（见 §4）
 │   ├── ksnbuild\out\classes.dex       上次编好的注入 dex（可复用，省一次 d8）
-│   ├── tools\frida-server             arm64 frida-server（脱壳/调试用，已在模拟器验证可用）
+│   ├── tools\frida-server             arm64 frida-server（脱壳/调试用）
 │   ├── probe\decode_full\             apktool 解码（7.0.4 壳的 smali，参考）
 │   └── *.py / *.js                    脱壳探针脚本
-└── dist\学习通-KSN-7.0.6.apk          上一版成品（零smali改动版，可对照）
+└── dist\学习通-KSN-7.0.6.apk    ← 本地专属，不入库（成品 APK，312.7 MB）
 ```
+
+> **`dumps\` / `work\` / `dist\` 三处不在仓库里**：它们装的是软件包、反编译产物与构建输出，
+> 体积大且含逆向产物。仓库只放源码与脚本，构建前需自行准备脱壳基底包
+> （7.0.6 的公开脱壳产物可参考 [qcxs/chaoxing](https://github.com/qcxs/chaoxing) releases）。
+> 下面提到这些路径时，指的是**本地构建时**的目录。
 
 ---
 
-## 2. 关键事实（省你重复踩坑）
+## 2. 关键事实（避免重复踩坑）
 
 ### 2.1 为什么是 7.0.6 而不是 7.0.4
 
-原始目标 `E:\qqchace\学习通_7.0.4.apk` 被**梆梆企业版**加固：
+最初的目标是 7.0.4，但它被**梆梆企业版**加固：
 
 - `com.secneo.apkwrapper.AW/AP/CP/H/a` 共 17 个壳类，真实代码在 120 MB 加密段 `dexdata0` 里
 - 壳会**检测模拟器并自毁**：读 `/proc/self/task/*/status` 后故意 `sp=0 / pc=0x3d8` 崩掉
   （寄存器里能看到 `"emulator"`、`"/proc/se"` 片段）
 - 全网**没有 7.0.4 的公开脱壳产物**
 
-7.0.6 是社区唯一有现成脱壳产物的版本（`github.com/qcxs/chaoxing` releases）。
+7.0.6 是社区唯一有现成脱壳产物的版本（[qcxs/chaoxing](https://github.com/qcxs/chaoxing) releases）。
 两者包名、官方签名证书完全一致（`CN=chaoxing, OU=beijing shiji chaoxing xinxi jishu fazhan Co. Ltd`）。
 
-### 2.2 基底包已经是什么状态
+### 2.2 基底包应该是什么状态
 
-`dumps\7.0.6\chaoxing-7.0.6-patched.apk` 已经做过：
+`dumps\7.0.6\chaoxing-7.0.6-patched.apk` 需要已经做过：
 
 - 14 个真实 dex（`classes.dex` 是壳残留 17 类，`classes2..14` 是真代码，共 98,473 个类，**重复类 0**）
 - 壳已清：`lib/arm64-v8a/libDexHelper*.so`、`assets/meta-data/*`、`dexdata0` 全删
@@ -92,7 +106,7 @@ D:\text\chaoxing-smali\
   `E encrypt-jni: 验证通过`
 - `resources.arsc` STORED、`zipalign -p 4` 通过
 
-> 所以你**不需要**再脱壳、不需要再处理签名校验。直接在这个包上改。
+> 满足这些条件后，**不需要**再脱壳、也不需要再处理签名校验，直接在这个包上改。
 
 ### 2.3 注入点 → dex 编号（`python tools/locate_points.py` 实测输出）
 
@@ -118,7 +132,7 @@ D:\text\chaoxing-smali\
 
 ---
 
-## 3. smali 版要做什么（建议实现顺序）
+## 3. 注入点设计
 
 原仓库的注入点（README 里的写法）：
 
@@ -156,14 +170,14 @@ invoke-static {p1}, Lcom/ka/ksn/KsnAttach;->hookAboutView(Landroid/view/View;)V
 否则会 `VerifyError`。
 
 另外 **manifest 要改 `android:name`**：从 `com.chaoxing.mobile.AppApplication`
-改成 `com.ka.ksn.KsnBoot`（本工作区的 `work\repack\AndroidManifest_ksn.xml` 已经改好，
+改成 `com.ka.ksn.KsnBoot`（对应的 manifest 见 `work\repack\AndroidManifest_ksn.xml`，
 `KsnBoot` 继承官方 `AppApplication`，签名校验链完整保留）。
 
 > 也可以不做 Application 注入、只靠 smali 注入点 + `KsnMonitorService` 拉起来，
 > 那就用 `work\repack\AndroidManifest_patched.xml`（`android:name` 仍是官方 AppApplication）
 > 再叠加 `axml_add_ksn.py` 加的 KSN 组件声明。
 
-### 3.1 已实现的 KSN 能力（源码都在 `KSNStudy\src\com\ka\ksn\`）
+### 3.1 KSN 能力清单（源码在 `KSNStudy/src/com/ka/ksn/`）
 
 | 文件 | 能力 |
 | --- | --- |
@@ -179,7 +193,7 @@ invoke-static {p1}, Lcom/ka/ksn/KsnAttach;->hookAboutView(Landroid/view/View;)V
 
 ---
 
-## 4. 构建链路（已跑通，直接复用）
+## 4. 构建链路
 
 ```bash
 python build_all.py            # 全量
@@ -210,7 +224,7 @@ python build_all.py --skip-dex # 只重打包（改了 assets/manifest 时）
 
 ---
 
-## 5. 原仓库 BUG · 完整档案见 ORIGINAL-BUGS.md
+## 5. 上游缺陷档案
 
 > **详见 [`ORIGINAL-BUGS.md`](./ORIGINAL-BUGS.md)**，共 17 条，每条都有
 > 症状 / 根因 / 修法 / 回归测试。这里只列摘要，改 smali 前务必过一遍全文。
@@ -223,12 +237,12 @@ python build_all.py --skip-dex # 只重打包（改了 assets/manifest 时）
 | B5 | 选项是 `span.choose.check`，**没有 `orichoice` 属性** | 点不中任何选项 |
 | B1/B2/B3 | 字母并集 / 父容器文本 / 容器重叠 | **全选A、有的选有的没选** |
 
-**如果你在 smali 版里复用 `KsnInject.start()` 和 app.js**：
-本工作区的 `src/assets/app.js` 已经修好了 B1–B11，
-**不要**从上游仓库或旧备份拿 app.js，否则会把全选A、跳题这些问题全部带回来。
+**复用 `KsnInject.start()` 和 app.js 时注意**：
+本仓库的 `KSNStudy/src/assets/app.js` 已修复 B1–B11；
+**不要**从上游仓库或旧备份取 app.js，否则会把全选A、跳题这些问题全部带回来。
 
-**smali 版天然没有 B14**（循环堆叠）——那是零smali版用 `onResume` 分发才有的问题。
-但如果你把注入点选在 `onResume` 而不是 `onCreate`，就会踩到同样的坑。
+**本版本天然没有 B14**（循环堆叠）——那是零 smali 版用 `onResume` 分发才有的问题。
+但注入点若选在 `onResume` 而非 `onCreate`，同样会踩到。
 
 其余历史踩坑记录（供参考）：
 
@@ -244,7 +258,7 @@ python build_all.py --skip-dex # 只重打包（改了 assets/manifest 时）
 
 ---
 
-## 6. 题库层设计（已实现，可直接用）
+## 6. 题库检索层设计
 
 `KsnTiku.java`，三级：
 
@@ -268,31 +282,35 @@ python build_all.py --skip-dex # 只重打包（改了 assets/manifest 时）
 
 ## 7. 设备与验证
 
-adb：`G:\Program Files\REA\arm64-root-emulator\platform-tools\adb.exe`
+验证环境：一台 Android 16 真机（已 root 的 arm64 模拟器亦可）。
 
-| 设备 | 说明 |
+| 设备 | 用途 |
 | --- | --- |
-| `<真机序列号>` | 真机 <真机机型> / Android 16，已登录真实学习通账号。**卸载会丢登录态** |
-| `emulator-5554` | arm64 Android 8.1，已 root（`adb root` 可用），可随便卸载重装 |
+| Android 16 真机 | 带真实登录态，验完整流程。**卸载会丢登录态** |
+| arm64 Android 8.1 模拟器 | 已 root，可随意卸载重装，用于快速回归 |
 
-装包：`adb -s <serial> install -r -g -t dist\学习通-KSN-7.0.6.apk`
-（换签名必须先卸载）
-
-**验收四条**（qcxs 文档标准）：
+装包（换签名必须先卸载）：
 
 ```bash
-adb logcat -d | grep 'encrypt-jni'        # 应见「验证通过」
-adb shell dumpsys window | grep mCurrentFocus   # 应停在正常页面，非 SplashActivity
-adb shell dumpsys activity exit-info com.chaoxing.mobile  # 无新的 EXIT_SELF
-adb shell pidof com.chaoxing.mobile       # 隔 12 秒再看，pid 不变
+adb -s <serial> install -r -g -t dist/学习通-KSN-7.0.6.apk
 ```
 
-登录态 / 真实作业页（用户提供）：
+**验收四条**（来自 [qcxs 文档](https://github.com/qcxs/chaoxing)）：
+
+```bash
+adb logcat -d | grep 'encrypt-jni'                       # 应见「验证通过」
+adb shell dumpsys window | grep mCurrentFocus           # 应停在正常页面，非 SplashActivity
+adb shell dumpsys activity exit-info com.chaoxing.mobile # 无新的 EXIT_SELF
+adb shell pidof com.chaoxing.mobile                     # 隔 12 秒再看，pid 不变
 ```
-https://mooc1.chaoxing.com/mooc-ans/mooc2/work/view?courseId=<课程>&classId=<班级>&cpi=<用户>&workId=<作业>&enc=52d2f5771b41908d3f74fd7d6fab5228
-```
-打开后是 `WebAppCommonViewer`，可用来验注入。注意 `am start -a VIEW -p com.chaoxing.mobile`
-会 `unable to resolve`（manifest 没这个过滤器），要在 App 内导航进去。
+
+**验证注入**：进任意 H5 作业/考试页（`WebAppCommonViewer`），看
+`adb logcat -b all -d -s KSN` 是否出现 `INJECT wv found url=` 与 `JSI kaKsnBridge attached`。
+
+> 注意：`am start -a VIEW -p com.chaoxing.mobile` 会 `unable to resolve`
+> （manifest 没有这个 intent filter），必须在 App 内导航进入。
+>
+> 日志缓冲很小，`logcat -d` 默认缓冲区几秒就被冲掉，务必用 `logcat -b all -d -s KSN`。
 
 ---
 
@@ -355,10 +373,10 @@ Main-Class，必须 `java -cp <全部jar> org.jf.baksmali.Main`，`java -jar` �
 dex 文件字节不同（baksmali 重排了指令顺序/常量池，差异 10899 字节 / 12 MB），
 但语义等价 —— 真机启动、签名校验、全部注入点、脱控点均正常，无 `VerifyError`。
 
-### 更省事的替代路线（如果 smali 太难）
+### 替代路线：只做 Application 注入
 
 保留 Application 注入（manifest 改 `android:name` → `com.ka.ksn.KsnBoot`，
-本工作区已备好 manifest），但把**运行时类名匹配**换成更稳的方式：
+manifest 见 `work\repack\AndroidManifest_ksn.xml`），但把**运行时类名匹配**换成更稳的方式：
 或者干脆 Application 只做初始化，具体注入点用 smali 补——两者可以混用。
 Application 注入的好处是**天然只有一个进程级入口**，不会像 resume 分发那样重复调用。
 
@@ -366,7 +384,7 @@ Application 注入的好处是**天然只有一个进程级入口**，不会像 
 
 ## 9. 真机实测记录（Android 16 真机，2026-12-03）
 
-装包：`adb -s <真机序列号> install -r -g -t dist\学习通-KSN-7.0.6.apk` → `Success`（同签名覆盖，登录态保留）
+装包：`adb -s <serial> install -r -g -t dist\学习通-KSN-7.0.6.apk` → `Success`（同签名覆盖，登录态保留）
 
 ### 9.1 验收四条 —— 全过
 
@@ -468,7 +486,7 @@ Toast 只显示「暂停」/「继续」两个词。
 | 注入循环 600 次上限 | ≈15 分钟后循环停，暂停态失去来源 | 去掉上限，靠 orget() 释放 |
 | 单个静态 sPaused | 多个作业页同时开时状态互相串 | 按 Activity 的 DecorView 记 |
 
-### 9.5 回归测试
+### 9.6 回归测试
 
 ```bash
 node tests\autofill_test.js     # 14/14
