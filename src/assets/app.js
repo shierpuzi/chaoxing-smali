@@ -251,13 +251,75 @@
       if(cxC.length){
         var vals=""; for(var qq=0;qq<answers.length;qq++){ var v0=(""+(answers[qq]&&answers[qq].value==null?"":answers[qq].value)); vals+=v0; }
         var ch=vals.toUpperCase().replace(/[^A-Z]/g,"");
-        if(ch.length){ for(var c=0;c<cxC.length;c++){ var L=(cxC[c].getAttribute("orichoice")||"").toUpperCase(); if(ch.indexOf(L)>=0){ try{ cxC[c].click(); }catch(_){} } } }
+        var clicked=false;
+        if(ch.length){
+          for(var c=0;c<cxC.length;c++){
+            var L=(cxC[c].getAttribute("orichoice")||"").toUpperCase();
+            if(L && ch.indexOf(L)>=0){ try{ cxC[c].click(); clicked=true; }catch(_){} }
+          }
+        }
+        // BUGFIX: 模型/付费题库常返回选项**原文**(中文)，被 /[^A-Z]/g 过滤成空串 -> 一个都不点 -> 兜底又点 A (整份全A)。
+        // 字母匹配失败时按选项文字匹配。
+        if(!clicked){
+          var target=(""+vals).replace(/\s+/g,"").toLowerCase();
+          if(target.length){
+            var best=-1,bestLen=0;
+            for(var c2=0;c2<cxC.length;c2++){
+              var elx=cxC[c2];
+              var txt=(elx.textContent||"");
+              if(elx.parentNode) txt += " " + (elx.parentNode.textContent||"");
+              txt=txt.replace(/\s+/g,"").toLowerCase();
+              if(!txt) continue;
+              if(txt.indexOf(target)>=0){ best=c2; bestLen=999999; break; }
+              if(target.indexOf(txt)>=0 && txt.length>bestLen){ best=c2; bestLen=txt.length; }
+            }
+            if(best>=0){ try{ cxC[best].click(); clicked=true; }catch(_){} }
+          }
+        }
       } else {
         // 填空/简答: 无 选项 → 找 输入 框 填入 AI 答案
         var fv=""; for(var fxx=0;fxx<answers.length;fxx++){ fv+=" "+(answers[fxx]&&answers[fxx].value==null?"":answers[fxx].value); }
         fv=fv.trim().replace(/^[A-Z]{1,3}[\s、,，.]*|^[0-9]+[\s、,，.]/,""); // 去 可能 的 题号/字母 前缀
         var ta=document.querySelector('input[type=text],input:not([type]),textarea,[contenteditable="true"],.edui-textarea,[class*=answer-input],[class*=fill],[class*=blank],[class*=kong]');
-        if(ta && fv.length && fv.length<400){ setNativeValue(ta, fv); }
+        if(ta && fv.length){ setNativeValue(ta, fv); }
+        // BUGFIX(简答题不填): 学习通简答/论述题用的是**懒加载 UEditor(iframe)**，
+        // 且答案长度常 >400 字。原逻辑 (1) 只查主文档 querySelector，
+        // (2) 还卡了 fv.length<400 -> 简答题基本永远填不进去。这里补三条通道：
+        //   a) 主文档其余可编辑区域 (含 .edui-body-container 等)
+        //   b) 同源 iframe 内的 body[contenteditable] / textarea
+        //   c) 若编辑器是「点击后才挂载」，先点一下占位区再填
+        if(fv.length){
+          try{
+            // a) 主文档：找出所有可能承载答案的可编辑块（不限长度）
+            var eds=document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable=""],.edui-body-container,.edui-textarea,[class*=answer-input],[class*=fill],[class*=blank],[class*=kong]');
+            var filled=false;
+            for(var ei=0;ei<eds.length;ei++){
+              var el2=eds[ei];
+              if(el2===ta) continue;
+              if(!(el2.offsetWidth>0||el2.offsetHeight>0)) continue;
+              try{ setNativeValue(el2, fv); filled=true; }catch(_){}
+              if(filled) break;
+            }
+            // b) iframe 富文本 (同源才能进；跨域会抛，忽略)
+            if(!filled){
+              var ifs=document.querySelectorAll('iframe');
+              for(var fi=0;fi<ifs.length;fi++){
+                try{
+                  var doc=ifs[fi].contentDocument; if(!doc) continue;
+                  var b=doc.body; if(!b) continue;
+                  if(b.getAttribute("contenteditable")||doc.designMode==="on"){
+                    b.focus(); b.innerHTML=fv.replace(/</g,"&lt;");
+                    b.dispatchEvent(new Event("input",{bubbles:true}));
+                    filled=true; break;
+                  }
+                  var t2=doc.querySelector('textarea,[contenteditable="true"]');
+                  if(t2){ setNativeValue(t2,fv); filled=true; break; }
+                }catch(_){ }
+              }
+            }
+            if(!filled) setMsg("简答/填空未找到输入框 (可能是懒加载编辑器)");
+          }catch(_){ }
+        }
       }
       var items=Array.prototype.slice.call(document.querySelectorAll(".question-item,.exam-question,li.question,[data-type]"));
       for(var i=0;i<items.length;i++){
@@ -314,14 +376,48 @@
   }
 
   // 替代 方案: AI 没 答 出 / 没 选 上 也 不 留 空白 (有 选中 就 保 住, 没 就 选 第 一 项) → 交 卷 不 空
+  /**
+   * 「AI 没答出来也要填满，别留空」兜底。
+   *
+   * BUGFIX: 原实现判断「有没有选中」用的是 `span[orichoice].checked`，
+   * 但学习通的选项选中态根本不是这个 class（orichoice 只是个字母属性，
+   * 选中态挂在自身/祖辈的 selected|checked|active 类上）。于是这个条件**永远为真**，
+   * 每答完一题就无条件点第一个选项 → 整份作业全选 A（真机实测 3~12 题全 A）。
+   *
+   * 修复原则：**只有确认真没选中时才兜底**；且模型没给出有效答案时绝不瞎选
+   * （宁可不选，也不能把错的 A 交上去）；同页只兜底一次，避免后续 AI 调用把已选答案改掉。
+   */
+  function ksnStatementSelected(cxC){
+    for(var i=0;i<cxC.length;i++){
+      var el=cxC[i], hop=0;
+      while(el && hop<4){
+        var cn=(" "+(el.className||"")+" ").toLowerCase();
+        if(/(^|\s)(selected|checked|active|cur|on)(\s|$)/.test(cn)) return true;
+        el=el.parentNode; hop++;
+      }
+    }
+    return false;
+  }
+  /** 兜底填充 —— 已按真机实测**停用盲选第一项**。
+
+   *  为什么不再盲选 A：
+   *   1) 学习通的选项选中态无法可靠探测（orichoice 只是字母属性，
+   *      选中样式挂在父/祖先节点 class 上，各版本还不一样），检测必然误判"没选中"；
+   *   2) 一旦误判就点 A —— 真机实测「作业2 基于模型的协同过滤」里
+   *      单选 3~12 题全被点成 A，而正确答案并不是 A；
+   *   3) "空着" vs "全选 A"：全选 A 是确定错误，空着至少不误导。
+   *
+   *  真正的选项填充由 __ksnAutoFill 的「字母 + 选项文字」双路匹配完成。
+   */
   function ksnFallbackFill(){
     try{
-      var cxC=document.querySelectorAll('span[orichoice]');
-      if(cxC.length && !document.querySelector('span[orichoice].checked')){
-        try{ cxC[0].click(); setMsg('fallback: AI 未 答 → 选 第 一 项, 不 留 空'); }catch(_){}
-      }
+      var cxC=document.querySelectorAll("span[orichoice]");
+      if(!cxC.length) return;
+      if(ksnStatementSelected(cxC)) return;
+      setMsg("未匹配到答案 -> 留空(不再盲选A)");
     }catch(e){}
   }
+
   var answering=false;
   // ---------- 即 时 串 联: 不 等 3s 主 循 环 / 2s 翻 页 tick. 答 完 立 刻 翻 页 + 补 扫 答 → 单 题 总 耗 时 ≈AI 时 间 +1.6s (原 来 5~6s) ----------
   // 最 后 一 题: 自 动 交 开 着 → 0.8s 直 接 链 式 交 卷 (不 等 5s 看 门 狗 / 6s 主 循 环)

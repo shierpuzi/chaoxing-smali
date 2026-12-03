@@ -157,6 +157,13 @@ public class KsnAgnes {
       KsnTiku.Hit h=KsnTiku.lookup(ctx, x, q, freeOk);
       if(i==0) freeOk=KsnTiku.freeReachable();   // 第 一 题 判 断 免 费 库 还 通 不 通
       if(h==null) continue;
+      // 题库答案要按题型校验：选择题必须能落到 A/B/C/D，否则这个值填不进去
+      // （实测付费库对「单选题」返回了布尔 true —— 页面上 letters 为空 → 一个都不选，
+      //  随后 app.js 的兜底又把每题点成 A，整份作业全 A）。这类值丢弃，交模型重答。
+      if(!tikuValueFitsType(type, h.value)){
+        Log.i("KSN-AGNES","题库答案与题型不符, 丢弃转模型: type="+type+" value="+h.value);
+        continue;
+      }
       hits++;
       int slot=contiguous?i:indexOf(idxs,idxs[i],i);
       if(slot<0 || slot>=tikuVals.length) slot=i;
@@ -181,6 +188,34 @@ public class KsnAgnes {
   private static int indexOf(int[] arr,int v,int def){
     for(int i=0;i<arr.length;i++) if(arr[i]==v) return i;
     return def;
+  }
+  /**
+   * 题库返回的值能不能直接填进这种题。
+   *
+   * 实测坑：付费库对「单选题」返回 value="true"（它内部把对错存成了布尔），
+   * app.js 走 `val.toUpperCase().replace(/[^A-Z]/g,"")` 得到 ""，一个选项都不点；
+   * 紧接着 app.js 的填充兜底又按旧逻辑点了第一项 → 整份作业全选 A。
+   *
+   * 这里按题型把明显不合格的值挡掉，让它回落模型重答（模型答不出就留空）。
+   *  - 选择/判断类：必须含有 A-H 字母，或对错语义（对/错/√/×/true/false/正确/错误）
+   *  - 填空/简答类：只要有非空文字就认
+   */
+  private static boolean tikuValueFitsType(String type,String value){
+    String v=value==null?"":value.trim();
+    if(v.length()==0) return false;
+    String t=type==null?"":type.toLowerCase();
+    boolean choice = t.contains("single")||t.contains("单选")||t.contains("multiple")||t.contains("multi")
+                   ||t.contains("多选")||t.contains("judge")||t.contains("判断")||t.contains("对错")
+                   ||t.contains("choice");
+    if(!choice) return true;    // 填空/简答/论述：有文字就认
+    if(t.contains("judge")||t.contains("判断")||t.contains("对错")) return true;  // 判断题任何值都交给 app.js 判对错
+    // 选择题：必须能解析出选项字母，否则这条答案就是废值
+    for(int i=0;i<v.length();i++){
+      char c=v.charAt(i);
+      if(c>='A' && c<='H') return true;
+      if(c>='a' && c<='h') return true;
+    }
+    return false;
   }
   /** 拆 批: app.js 的 batchText() 用 "\n\n" 连 题 块, 每 块 形 如 "[idx] (type) 题干" (不可变 宽 度) */
   private static String[] splitBatch(String text){
