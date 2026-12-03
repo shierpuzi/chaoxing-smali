@@ -11,8 +11,6 @@
 /dist/generated-*
 *.log
 
-# KSNStudy 是独立 git 仓库，由它自己管理
-/KSNStudy/
 
 # Python 缓存
 __pycache__/
