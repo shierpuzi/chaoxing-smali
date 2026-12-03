@@ -316,8 +316,11 @@ public class KsnAgnes {
     String url=fullApi(x);
     String body;
     if(isResponses(x)){
-      // AI Responses: 图 走 input_image
-      body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature+",\"max_output_tokens\":"+x.maxTokens
+      // AI Responses: 内容块类型必须是 input_text / input_image。
+      // 混用 chat 的 "text" / "image_url" 会被服务端拒：
+      //   unknown variant `text`, expected one of `input_text`, `output_text`, `input_image`, ...
+      body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature
+        +",\"max_output_tokens\":"+x.maxTokens
         +",\"input\":[{\"role\":\"system\",\"content\":"+json(SYS)+"},"
         +"{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":"+json(text)+"},"
         +"{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,"+esc(b64)+"\"}]}]}";

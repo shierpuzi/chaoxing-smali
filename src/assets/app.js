@@ -599,11 +599,19 @@
   function buildVisionContent(qs){
     var parts=[];
     var text=batchText(qs);
-    parts.push({type:"text",text:text});
+    // 两种接入模式的内容块类型不一样，混用会被服务端拒掉
+    // （实测 responses 端点收到 type:"text" 会报
+    //   unknown variant `text`, expected one of `input_text`, `output_text`...）:
+    //   chat      → {type:"text"}      + {type:"image_url", image_url:{url:"data:..."}}
+    //   responses → {type:"input_text"} + {type:"input_image", image_url:"data:..."}
+    var isResp=(CFG&&CFG.mode==="responses");
+    parts.push(isResp?{type:"input_text",text:text}:{type:"text",text:text});
     for(var i=0;i<qs.length;i++){ var imgs=qs[i].images||[];
       for(var j=0;j<imgs.length;j++){
         var url=imgs[j];
-        parts.push({type:"image_url",image_url:{url:url.slice(0,400000)}});
+        var u=url.slice(0,400000);
+        parts.push(isResp?{type:"input_image",image_url:u}
+                         :{type:"image_url",image_url:{url:u}});
       }
     }
     return parts;
@@ -755,7 +763,10 @@
         useModel = visionModelEff || cfg.model;
         // 截 图 兜 底: 元 素 抓 图 漏 了 (公 式 非 <img>) → 附 一 张 整 页 截 图 (ksnShot 同 步 或 异 步 都 行)
         var shotReady=function(b64){
-          if(b64){ userMsg.push({type:"image_url",image_url:{url:"data:image/png;base64,"+b64}}); }
+          // 内容块类型要跟接入模式一致，否则 /responses 会拒掉 type:"image_url"
+          if(b64){ userMsg.push(cfg.mode==="responses"
+            ? {type:"input_image",image_url:"data:image/png;base64,"+b64}
+            : {type:"image_url",image_url:{url:"data:image/png;base64,"+b64}}); }
           startFetch(userMsg, useModel, cfg);
         };
         try{
