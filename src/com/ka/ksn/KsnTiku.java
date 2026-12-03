@@ -343,21 +343,29 @@ public class KsnTiku {
             if(env!=null && env.optBoolean("success",false)){
                 JSONObject data=env.optJSONObject("data");
                 if(data!=null){
-                    // 实测 AI 兜底命中也带 asset_id, 只能用 ai_generated 判定 AI 答案
-                    boolean ai=data.optBoolean("ai_generated",false);
+boolean ai=data.optBoolean("ai_generated",false);
                     JSONArray items=data.optJSONArray("items");
                     if(items!=null && items.length()>0){
                         JSONObject it=items.optJSONObject(0);
+
+                        // (1) 最高优先级: 服务端结构化判定 options[].is_correct
+                        // 真机实测: 该卡密对选择题 ai_generated 恒为 true, 但答案是对的
+                        // (8/8 正确, 其中 6 道 ai_generated=true), 且 options[].is_correct
+                        // 直接标出正确项 —— 比 answer.values 文本更可靠。
+                        List<String> byFlag=correctOptionTexts(it);
+                        if(byFlag!=null && !byFlag.isEmpty()){
+                            if(valueUsableForTypeText(byFlag, q)){
+                                Log.i(TAG,"paid exact hit via is_correct: "+byFlag+" ai="+ai);
+                                return byFlag;
+                            }
+                            Log.i(TAG,"is_correct value not usable for type: "+byFlag);
+                        }
+
+                        // (2) 退回 answer.values; 不再仅因 ai_generated 拒收
+                        // (实测该卡密的 AI 答案对选择题准确), 只做「能否填进题型」硬校验
                         JSONObject ans=it==null?null:it.optJSONObject("answer");
                         List<String> vals=ans==null?null:valuesOf(ans.opt("values"));
                         if(vals!=null && !vals.isEmpty()){
-                            if(ai){
-                                Log.i(TAG,"拒收平台 AI 答案 ai_generated=true (实测会答错) → 交模型兜底");
-                                return null;
-                            }
-                            // 按题型过一道：选择题/判断题只认能落到字符集的值。
-                            // 实测题库对「单选题」回布尔 true，若原样返回，前端字母匹配不到
-                            // → 一个选项都点不上 → 页面卡住不翻页。这里视为 miss 继续模糊搜索。
                             if(!valueUsableForType(vals, q)){
                                 Log.i(TAG,"精确命中但值不合题型, 视为 miss 继续模糊搜索: type="+q.type+" vals="+vals);
                                 vals=null;
@@ -455,6 +463,44 @@ public class KsnTiku {
      *  选择题/判断题：必须能落到选项字母或对错语义；
      *  填空题/简答：只要是非布尔文字就认（布尔字面量必然是题型误判）。
      *  返回 false 的答案一律当 miss 处理，交模糊搜索/模型，绝不硬填。 */
+    /** 从 item.options[] 里取出 is_correct==true 的选项文本。
+     *  服务端已做结构化判定，比 answer.values 文本更可靠 ——
+     *  实测该题库对选择题 ai_generated 恒为 true，但 is_correct 标的项都是对的。 */
+    static List<String> correctOptionTexts(JSONObject it){
+        if(it==null) return null;
+        JSONArray opts=it.optJSONArray("options");
+        if(opts==null) return null;
+        List<String> out=new ArrayList<String>();
+        for(int i=0;i<opts.length();i++){
+            JSONObject o=opts.optJSONObject(i);
+            if(o==null) continue;
+            if(o.optBoolean("is_correct",false) || o.optBoolean("correct",false)){
+                String t=o.optString("text","");
+                if(t!=null && t.trim().length()>0) out.add(t.trim());
+            }
+        }
+        return out.isEmpty()?null:out;
+    }
+
+    /** 同 valueUsableForType，但入参已是选项原文（is_correct 路径）。 */
+    static boolean valueUsableForTypeText(List<String> texts, Q q){
+        if(texts==null||texts.isEmpty()||q==null) return false;
+        String t=q.type==null?"":q.type.trim().toLowerCase();
+        boolean judge=t.indexOf("judge")>=0||t.indexOf("\u5224\u65ad")>=0||t.indexOf("\u5bf9\u9519")>=0;
+        if(judge){
+            for(int i=0;i<texts.size();i++){
+                String n=norm(texts.get(i));
+                if(isTrue(n)||isFalse(n)) return true;
+            }
+            return false;
+        }
+        for(int i=0;i<texts.size();i++){
+            if(texts.get(i)!=null && texts.get(i).trim().length()>0) return true;
+        }
+        return false;
+    }
+
+
     static boolean valueUsableForType(List<String> vals, Q q){
         if(vals==null||vals.isEmpty()||q==null) return false;
         String t=q.type==null?"":q.type.trim().toLowerCase();
