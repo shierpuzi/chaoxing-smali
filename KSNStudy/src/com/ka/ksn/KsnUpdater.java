@@ -194,10 +194,10 @@ public class KsnUpdater {
             LinearLayout body=new LinearLayout(host); body.setOrientation(LinearLayout.VERTICAL);
             body.setPadding(dp(host,22),dp(host,18),dp(host,22),dp(host,6));
             body.setBackgroundColor(0x00000000);
-            TextView t=new TextView(host); t.setText("KSN 有 新 版 本 · "+r.tag); t.setTextColor(0xFF10203A);
+            TextView t=new TextView(host); t.setText("KSN 有新版本 · "+r.tag); t.setTextColor(0xFF10203A);
             t.setTextSize(20); t.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             body.addView(t, lp(host,-1,-2,0));
-            TextView note=new TextView(host); note.setText(r.notes==null||r.notes.length()==0?"优 化 与 修 复":r.notes);
+            TextView note=new TextView(host); note.setText(r.notes==null||r.notes.length()==0?"优化与修复":r.notes);
             note.setTextColor(0xFF33445A); note.setTextSize(15); note.setLineSpacing(dp(host,4),1f);
             // 更 新 说 明 可 能 很 长 → 包 进 有 最 大 高 度 的 ScrollView (可 上 下 滑), 按 钮 固 定 底 部 不 被 顶 出 屏
             int realH=host.getWindowManager().getDefaultDisplay().getHeight();
@@ -212,7 +212,7 @@ public class KsnUpdater {
             note.setFocusable(false); note.setFocusableInTouchMode(false);
             body.addView(scroll, nl);
             TextView status=new TextView(host); status.setTextColor(0xFF5A7396); status.setTextSize(13); status.setPadding(0,dp(host,10),0,0);
-            status.setText("就 绪 · 点 「更 新」 开 始 下 载");
+            status.setText("就绪 · 点「更新」开始下载");
             body.addView(status, lp(host,-1,-2,0));
             // 实 时 下 载 进 度 0→100% (默 认 隐 藏, 下 载 时 显 示)
             final android.widget.ProgressBar pbar=new android.widget.ProgressBar(host, null, android.R.attr.progressBarStyleHorizontal);
@@ -221,8 +221,8 @@ public class KsnUpdater {
             final TextView pct=new TextView(host); pct.setTextColor(0xFF5A7396); pct.setTextSize(12); pct.setPadding(0,dp(host,6),0,0); pct.setVisibility(View.GONE);
             body.addView(pct, lp(host,-1,-2,0));
             final TextView st=status;
-            final Button ok=new Button(host); ok.setText("更 新"); ok.setBackgroundColor(0xFF1F4E8A);
-            final Button skip=new Button(host); skip.setText("暂 不"); skip.setBackgroundColor(0x00000000); skip.setTextColor(0xFF8899AA);
+            final Button ok=new Button(host); ok.setText("更新"); ok.setBackgroundColor(0xFF1F4E8A);
+            final Button skip=new Button(host); skip.setText("暂不"); skip.setBackgroundColor(0x00000000); skip.setTextColor(0xFF8899AA);
             // 按 钮 不 抢 焦 点 → 防 止 弹 窗 里 的 按 钮 让 ScrollView 自 动 上 下 抖 (同 设 置 页 那 个 自 动 滚 的 根 因)
             ok.setFocusable(false); ok.setFocusableInTouchMode(false);
             skip.setFocusable(false); skip.setFocusableInTouchMode(false);
@@ -243,7 +243,7 @@ public class KsnUpdater {
             try{ dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0x00000000)); }catch(Throwable tt){}
             ok.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
                 ok.setEnabled(false); pbar.setVisibility(View.VISIBLE); pct.setVisibility(View.VISIBLE);
-                st.setText("下 载 中 …");
+                st.setText("下载中 …");
                 Thread th=new Thread(new Runnable(){
                     @Override public void run(){
                         final String err=download(r.apkUrl, new File(host.getFilesDir(),"ksn_update.apk"), new Prog(){
@@ -251,28 +251,28 @@ public class KsnUpdater {
                                 host.runOnUiThread(new Runnable(){ @Override public void run(){
                                     long t=total>0?total:r.size;   // 源 没 报 总 大 小 → 用 API 的 asset size, 让 百 分 比 能 动
                                     int p= t>0?(int)(100L*done/t):0; pbar.setProgress(p);
-                                    pct.setText("下 载 中 "+p+"% · "+(done/1048576)+" MB");
+                                    pct.setText("下载中 "+p+"% · "+(done/1048576)+" MB");
                                 }});
                             }
                         });
                         final String okUri=installUri(host);
                         host.runOnUiThread(new Runnable(){
                             @Override public void run(){
-                                pbar.setProgress(100); pct.setText("下 载 完 成 100%");
-                                if(err!=null){ st.setText("下 载 失 败: "+err); ok.setEnabled(true); return; }
+                                pbar.setProgress(100); pct.setText("下载完成 100%");
+                                if(err!=null){ st.setText("下载失败: "+err); ok.setEnabled(true); return; }
                                 File fU=new File(host.getFilesDir(),"ksn_update.apk");
-                                if(!apkLooksWhole(fU)){ st.setText("安 装 包 不 完 整 ("+(fU.length()/1048576)+" MB, 网 络 中 途 断 了) · 请 重 新 下 载"); ok.setEnabled(true); return; }
-                                st.setText("100% · 自 动 安 装 中");
+                                if(!apkLooksWhole(fU)){ st.setText("安装包不完整 ("+(fU.length()/1048576)+" MB, 网络中途断了) · 请重新下载"); ok.setEnabled(true); return; }
+                                st.setText("100% · 自动安装中");
                                 try{
                                     Intent i=new Intent(Intent.ACTION_VIEW);
                                     i.setDataAndType(Uri.parse(okUri),"application/vnd.android.package-archive");
                                     i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
                                     host.startActivity(i);
-                                    st.setText("已 跳 转 安 装 · 完 成 后 自 动 保 留 登 录/配 置");
+                                    st.setText("已跳转安装 · 完成后自动保留登录/配置");
                                 }catch(Throwable t){
                                     // 安 装 被 拦 → 引 导 开 「允 许 安 装 应 用」 权 限 (REQUEST_INSTALL_PACKAGES)
                                     try{ Intent pm=new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:"+host.getPackageName())); pm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); host.startActivity(pm); }catch(Throwable x){}
-                                    st.setText("需 打 开 「允 许 安 装 应 用」 再 点 一 次 · 已 带 你 到 设 置");
+                                    st.setText("需打开「允许安装应用」再点一次 · 已带你到设置");
                                 }
                             }
                         });
@@ -380,18 +380,18 @@ public class KsnUpdater {
     private static void panelInsert(final Activity a, View slotView, boolean allowContentFallback, View scope){
             // 去 重: 同 一 视 图 树 只 挂 一 次
             if(scope instanceof android.view.ViewGroup && hasKsnPanel((android.view.ViewGroup)scope)){ Log.i(TAG,"aboutPanel 已 挂 过 → 跳 过 重 复"); return; }
-            final TextView title=new TextView(a); title.setText("KSN · 更 新 下 载");
+            final TextView title=new TextView(a); title.setText("KSN · 更新下载");
             title.setTextColor(0xFF10203A); title.setTextSize(18); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             title.setPadding(0,0,0,dp(a,4));
             final TextView st=new TextView(a); st.setTextColor(0xFF5A7396); st.setTextSize(13); st.setPadding(0,dp(a,6),0,0);
-            st.setText("本 机 "+(localVersion(a).length()>0?localVersion(a):"?")+" · 点 「检 出」 比 对 我 的 GitHub 最 新 版");
+            st.setText("本机 "+(localVersion(a).length()>0?localVersion(a):"?")+" · 点「检出」比对我的 GitHub 最新版");
             final android.widget.ProgressBar pbar=new android.widget.ProgressBar(a,null,android.R.attr.progressBarStyleHorizontal);
             pbar.setMax(100); pbar.setVisibility(View.GONE);
             final TextView pct=new TextView(a); pct.setTextColor(0xFF5A7396); pct.setTextSize(12); pct.setPadding(0,dp(a,4),0,0); pct.setVisibility(View.GONE);
             LinearLayout row=new LinearLayout(a); row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(android.view.Gravity.CENTER); row.setPadding(0,dp(a,8),0,dp(a,4));
-            final Button chk=new Button(a); chk.setText("检 出"); chk.setBackgroundColor(0xFF1F4E8A);
-            final Button dl=new Button(a); dl.setText("一 键 下 载"); dl.setEnabled(false); dl.setBackgroundColor(0x6699AABB);
+            final Button chk=new Button(a); chk.setText("检出"); chk.setBackgroundColor(0xFF1F4E8A);
+            final Button dl=new Button(a); dl.setText("一键下载"); dl.setEnabled(false); dl.setBackgroundColor(0x6699AABB);
             chk.setFocusable(false); chk.setFocusableInTouchMode(false);
             dl.setFocusable(false); dl.setFocusableInTouchMode(false);
             LinearLayout.LayoutParams chkLp=lp(a,0,-2,1f); chkLp.rightMargin=dp(a,10);
@@ -429,53 +429,53 @@ public class KsnUpdater {
             }
             final Release[] rr=new Release[1];
             chk.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
-                chk.setEnabled(false); st.setText("检 出 中 …");
+                chk.setEnabled(false); st.setText("检出中 …");
                 Thread th=new Thread(new Runnable(){ @Override public void run(){
                     final Release r=fetchLatest(DEF_REPO);
                     a.runOnUiThread(new Runnable(){ @Override public void run(){
                         chk.setEnabled(true);
-                        if(r==null){ st.setText("检 出 失 败 · 稍 后 再 试"); return; }
+                        if(r==null){ st.setText("检出失败 · 稍后再试"); return; }
                         rr[0]=r;
                         String tagN=r.tag.startsWith("v")?r.tag.substring(1):r.tag;
                         int cmp=KsnUpdater.cmpVer(tagN, localVersion(a));
-                        if(cmp<=0){ st.setText("已 是 最 新 版 · "+tagN+" ✓ (我 的 GitHub, 非 学 习通 官 方)"); dl.setEnabled(false); dl.setText("一 键 下 载"); }
-                        else { st.setText("发 现 新 版 "+tagN+" (本 机 "+localVersion(a)+") · "+(r.notes==null||r.notes.length()==0?"更 新 说 明 见 GitHub":r.notes.split("\\n")[0])); dl.setEnabled(true); dl.setText("一 键 下 载 + 安 装"); }
+                        if(cmp<=0){ st.setText("已是最新版 · "+tagN+" ✓ (我的 GitHub, 非学习通官方)"); dl.setEnabled(false); dl.setText("一键下载"); }
+                        else { st.setText("发现新版 "+tagN+" (本机 "+localVersion(a)+") · "+(r.notes==null||r.notes.length()==0?"更新说明见 GitHub":r.notes.split("\\n")[0])); dl.setEnabled(true); dl.setText("一键下载 + 安装"); }
                     }});
                 }});
                 th.start();
             }});
             dl.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){
                 Release r=rr[0];
-                if(r==null){ st.setText("先 点 「检 出」 拉 到 最 新 版 再 下 载"); return; }
+                if(r==null){ st.setText("先点「检出」拉到最新版再下载"); return; }
                 dl.setEnabled(false); chk.setEnabled(false); pbar.setVisibility(View.VISIBLE); pct.setVisibility(View.VISIBLE);
-                st.setText("下 载 中 …");
+                st.setText("下载中 …");
                 Thread th=new Thread(new Runnable(){ @Override public void run(){
                     final String err=download(r.apkUrl, new File(a.getFilesDir(),"ksn_update.apk"), new Prog(){
                         @Override public void on(final long done, final long total, final String via){
                             a.runOnUiThread(new Runnable(){ @Override public void run(){
                                 long t=total>0?total:r.size;   // 源 没 报 总 大 小 → 用 API 的 asset size, 让 百 分 比 能 动
                                 int p= t>0?(int)(100L*done/t):0; pbar.setProgress(p);
-                                pct.setText("下 载 中 "+p+"% · "+(done/1048576)+" MB");
+                                pct.setText("下载中 "+p+"% · "+(done/1048576)+" MB");
                             }});
                         }
                     });
                     a.runOnUiThread(new Runnable(){ @Override public void run(){
-                        if(err!=null){ st.setText("下 载 失 败: "+err); dl.setEnabled(true); chk.setEnabled(true); return; }
+                        if(err!=null){ st.setText("下载失败: "+err); dl.setEnabled(true); chk.setEnabled(true); return; }
                         File f=new File(a.getFilesDir(),"ksn_update.apk");
                         long len=f.length();
-                        if(len<100_000 || !apkLooksWhole(f)){ st.setText("校 验 失 败: 安 装 包 不 完 整 ("+(len/1048576)+" MB, 网 络 中 途 断 了) · 请 重 新 下 载"); dl.setEnabled(true); chk.setEnabled(true); return; }
-                        pbar.setProgress(100); pct.setText("校 验 通 过 · "+(len/1048576)+" MB");
-                        st.setText("校 验 通 过 · 正 跳 转 安 装 器 …");
+                        if(len<100_000 || !apkLooksWhole(f)){ st.setText("校验失败: 安装包不完整 ("+(len/1048576)+" MB, 网络中途断了) · 请重新下载"); dl.setEnabled(true); chk.setEnabled(true); return; }
+                        pbar.setProgress(100); pct.setText("校验通过 · "+(len/1048576)+" MB");
+                        st.setText("校验通过 · 正跳转安装器 …");
                         try{
                             Intent i=new Intent(Intent.ACTION_VIEW);
                             i.setDataAndType(Uri.parse(installUri(a)),"application/vnd.android.package-archive");
                             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_ACTIVITY_NEW_TASK);
                             a.startActivity(i);
-                            st.setText("已 跳 转 一 键 安 装 · 完 成 后 配 置 自 动 保 留");
+                            st.setText("已跳转一键安装 · 完成后配置自动保留");
                         }catch(Throwable t){
                             try{ Intent pm=new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:"+a.getPackageName()));
                                 pm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); a.startActivity(pm); }catch(Throwable x){}
-                            st.setText("需 开 「允 许 安 装 应 用」 · 已 带 你 到 设 置");
+                            st.setText("需开「允许安装应用」 · 已带你到设置");
                         }
                         dl.setEnabled(true); chk.setEnabled(true);
                     }});

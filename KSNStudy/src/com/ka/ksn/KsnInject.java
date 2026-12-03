@@ -412,7 +412,7 @@ public class KsnInject {
     @JavascriptInterface
     public String ksnUpdLatest(){ try{ return KsnUpdater.updLatestInfo(ctx()); }catch(Throwable t){ return ""; } }
     @JavascriptInterface
-    public void ksnUpdProgress(String info){ try{ KsnNotify.post(ctx(), "KSN 更 新", info); }catch(Throwable t){} }
+    public void ksnUpdProgress(String info){ try{ KsnNotify.post(ctx(), "KSN 更新", info); }catch(Throwable t){} }
   }
   /** webview 截 图 → PNG base64 (UI 线 程 draw, 等 6s 封 顶). 空 串 = 截 不 到 */
   public static String shotB64(Context c){
