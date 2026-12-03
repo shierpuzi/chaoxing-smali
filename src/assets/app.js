@@ -117,6 +117,43 @@
   // ---------- 扫题 (含图) ----------
   function pick(sel){ return Array.prototype.slice.call(document.querySelectorAll(sel),0); }
   function qtype(t){ t=(t||"").replace(/\s+/g,""); if(/判断|对错/.test(t))return"judge"; if(/单选/.test(t))return"single"; if(/多选/.test(t))return"multi"; if(/简答|论述|名词|填空/.test(t))return"essay"; return"unknown"; }
+
+  // ================= 题目 / 选项 识别（按真机实测结构）=================
+  // 题目容器：学通作业页是 .singleQuesId / .wid750，考试页 .TiMu 之类；都兼容
+  var QBOX_SEL = [
+    ".singleQuesId", ".wid750", ".question-item", ".exam-question",
+    ".TiMu", ".Cy_TItle", ".mark_item", ".mark-item", "li.question",
+    "[class*=singleQuesId]", "[class*=QuesItem]"
+  ].join(",");
+  // 选项：有 orichoice 的 span（老结构） 或 .choose / .check（真机结构） 或 label 包着的 radio/checkbox
+  function qOptionEls(box){
+    var out=[];
+    var a=box.querySelectorAll("span[orichoice]");
+    if(a && a.length){ return Array.prototype.slice.call(a); }
+    var b=box.querySelectorAll(".Answer span.choose, .Answer .choose, span.check, .workTextWrap span.choose");
+    if(b && b.length){ return Array.prototype.slice.call(b); }
+    var c=box.querySelectorAll("label input[type=radio],label input[type=checkbox]");
+    if(c && c.length){ return Array.prototype.slice.call(c); }
+    return out;
+  }
+  // 取选项的字母：优先 orichoice，其次自身文本开头的 A/B/C/D
+  function qOptionLetter(el){
+    var l=el.getAttribute && el.getAttribute("orichoice");
+    if(l) return (""+l).toUpperCase();
+    // 学通结构里 SPAN.choose 的文本就是 "A" / "A、xxx"
+    var t=(""+(el.textContent||"")).replace(/\s+/g,"");
+    var m=t.match(/^([A-Ha-h])(?![A-Za-z])/) || t.match(/^([A-Ha-h])[、.．:：)）]/);
+    if(m) return m[1].toUpperCase();
+    // 再看兄弟节点里的 <b>A</b> / <i>A</i>
+    var b=el.querySelector("b,i,em,strong");
+    if(b){ var m2=(""+(b.textContent||"")).replace(/\s+/g,"").match(/^([A-Ha-h])/); if(m2) return m2[1].toUpperCase(); }
+    return "";
+  }
+  // 取选项正文（去掉字母前缀），给「按文字匹配」用
+  function qOptionText(el){
+    var t=(""+(el.textContent||"")).replace(/\s+/g," ").trim();
+    return t.replace(/^[A-Ha-h]\s*[、.．:：)）]?\s*/,"").trim();
+  }
   function imgDataURLs(el){
     var imgs = el? el.querySelectorAll("img") : [];
     var out=[];
@@ -133,10 +170,71 @@
     }
     return out;
   }
+  // ---------- 页面结构诊断（只在选择器没命中时跑一次，结果进 logcat 的 "scandom"）----------
+  // 学习通各版本的题目容器 class 都不一样，命中不了就只剩「整页当一道 page 题」这条兜底，
+  // 表现就是「什么都不做」。这里把真实结构打出来，方便把选择器补对。
+  var _scanDumped = {};
+  function ksnDumpDom(tag){
+    try{
+      if(_scanDumped[tag]) return; _scanDumped[tag]=1;
+      var lines=[];
+      lines.push("URL="+location.href.slice(0,120));
+      lines.push("orichoice=" + document.querySelectorAll("span[orichoice]").length);
+      // 1) 带 orichoice 的 span 的祖先链（最有价值：直接给出题目容器）
+      var sp=document.querySelector("span[orichoice]");
+      if(sp){
+        var chain=[], cur=sp, hop=0;
+        while(cur && cur!==document.body && hop<10){
+          chain.push((cur.tagName||"?") + (cur.id?("#"+cur.id):"") + (cur.className?("."+(""+cur.className).replace(/\s+/g,".")):""));
+          cur=cur.parentNode; hop++;
+        }
+        lines.push("orichoice-ancestors: " + chain.join(" < "));
+      }
+      // 2) 各候选选择器命中数
+      var sels=[".question-item",".exam-question",".question","li.question",
+                "[class*=question]","[class*=Question]","[class*=timu]","[class*=TiMu]",
+                "[class*=subject]","[class*=Subject]","[class*=que]","[class*=Que]",
+                ".mark_item",".mark-item",".TiMu",".Cy_TItle",".Zy_TItle"];
+      var stat=[];
+      for(var i=0;i<sels.length;i++){
+        var n=document.querySelectorAll(sels[i]).length;
+        if(n) stat.push(sels[i]+"="+n);
+      }
+      lines.push("selectors: " + (stat.join(" ")||"(全不命中)"));
+      // 3) body 直接子层的 class 概览（看容器命名风格）
+      var tops=[];
+      var kids=document.body.children;
+      for(var k=0;k<kids.length && k<12;k++){
+        var e=kids[k];
+        tops.push((e.tagName||"?")+(e.id?("#"+e.id):"")+(e.className?("."+(""+e.className).replace(/\s+/g,".")):""));
+      }
+      lines.push("body-children: " + tops.join(" | "));
+      lines.push("text-head: " + (document.body.innerText||"").replace(/\s+/g," ").slice(0,200));
+      try{ dumpToBackend("scandom", {tag:tag, detail:lines.join("\n")}); }catch(_){}
+    }catch(_){}
+  }
+
   function scan(){
-    var items = pick(".question-item, .exam-question, .question, li.question, [class*=question] li");
+    var items = pick(QBOX_SEL);
     var out=[];
     if(items.length===0){
+      // 选择器没命中：先试试「有 orichoice 就按选项反推题目容器」
+      try{ ksnDumpDom("scan-miss"); }catch(_){}
+      var spanAll=document.querySelectorAll("span[orichoice]");
+      if(spanAll.length){
+        // 反推：从第一个 orichoice 往上找到同时包含题干和全部选项的那个祖先
+        var box=spanAll[0], hop2=0, best=null;
+        while(box && box!==document.body && hop2<10){
+          if(box.querySelectorAll("span[orichoice]").length>=2){ best=box; break; }
+          box=box.parentNode; hop2++;
+        }
+        if(best){
+          out.push({idx:0, type:qtype((""+(best.className||""))+" "+((best.textContent||"").slice(0,40))),
+                    stem:(best.innerText||best.textContent||"").trim().slice(0,3000), images:imgDataURLs(best)});
+          if(out[0].type==="unknown") out[0].type="single";
+          return out;
+        }
+      }
       out.push({idx:0, type:"page", stem:(document.body.innerText||"").slice(0,8000), images:[]});
       return out;
     }
@@ -291,14 +389,42 @@
       }
       function _optionGroups(){
         var groups=[];
+        // 先按「题目容器」分组（真机结构 .singleQuesId / .wid750 等）
+        var boxes=Array.prototype.slice.call(document.querySelectorAll(QBOX_SEL));
+        // qSA 用逗号并列多个选择器时，**同一个元素会被返回多次**
+        // （真机上 .wid750 和 .singleQuesId 就是同一个 div）。
+        // 不去重就会分成两组 → 同一题被点两遍 → 选项开关被翻回去（实测 A 被点 2 次）。
+        var seenBox=[];
+        var seenSpan=[];          // 已被前面某组认领的选项元素
+        for(var bi=0;bi<boxes.length;bi++){
+          var b0=boxes[bi];
+          if(seenBox.indexOf(b0)>=0) continue;
+          seenBox.push(b0);
+          var sp=qOptionEls(b0);
+          if(sp.length<2) continue;
+          // 这组选项若全都被上一组用过了 → 是嵌套容器的重复命中，跳过
+          var fresh=0;
+          for(var si=0;si<sp.length;si++){ if(seenSpan.indexOf(sp[si])<0) fresh++; }
+          if(fresh<sp.length && fresh>0){
+            // 部分重叠：只保留没被认领的，避免重复点
+            var keep=[];
+            for(var sj=0;sj<sp.length;sj++){ if(seenSpan.indexOf(sp[sj])<0) keep.push(sp[sj]); }
+            sp=keep;
+          }
+          if(fresh===0) continue;
+          for(var sk=0;sk<sp.length;sk++) seenSpan.push(sp[sk]);
+          groups.push({box:b0, spans:sp,
+                       stem:_normText(b0.textContent).slice(0,400)});
+        }
+        if(groups.length) return groups;
+        // 兜底：没有容器 class 时，按 orichoice 元素的共同祖先分组（老结构）
         var all=Array.prototype.slice.call(document.querySelectorAll("span[orichoice]"));
         if(!all.length) return groups;
         var byBox=[], seen=[];
         for(var i=0;i<all.length;i++){
           var el=all[i], box=null, hop=0, cur=el;
-          while(cur && hop<12){
-            var cn=(" "+(cur.className||"")+" ").toLowerCase();
-            if(/(questionli|timu|question-item|subject|q_item|que-item)/.test(cn)){ box=cur; break; }
+          while(cur && cur!==document.body && hop<12){
+            if(cur.querySelectorAll && cur.querySelectorAll("span[orichoice]").length>=2){ box=cur; break; }
             cur=cur.parentNode; hop++;
           }
           if(!box) box=el.parentNode||el;
@@ -346,7 +472,7 @@
           var clicked=false;
           if(ch.length){
             for(var c=0;c<grp.spans.length;c++){
-              var L=(grp.spans[c].getAttribute("orichoice")||"").toUpperCase();
+              var L=qOptionLetter(grp.spans[c]);
               if(L && ch.indexOf(L)>=0){ try{ grp.spans[c].click(); clicked=true; }catch(_){} }
             }
           }
@@ -361,7 +487,7 @@
                 // 早先把 parentNode.textContent 也拼进来，而父容器是整道题
                 // （含全部选项文字），于是每个 span 都"包含"目标文本，
                 // 第一个 span 就命中 → 又变成永远点 A。这里必须排除容器文本。
-                var txt=_normText(elx.textContent||"");
+                var txt=_normText(qOptionText(elx)||"");
                 if(!txt) continue;
                 if(txt===target){ bi=c2; exact=true; break; }        // 完全相等最优先
                 if(txt.indexOf(target)>=0){ if(!exact){ bi=c2; bl=999999; } }

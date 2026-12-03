@@ -355,7 +355,15 @@ public class KsnTiku {
                                 Log.i(TAG,"拒收平台 AI 答案 ai_generated=true (实测会答错) → 交模型兜底");
                                 return null;
                             }
-                            return vals;
+                            // 按题型过一道：选择题/判断题只认能落到字符集的值。
+                            // 实测题库对「单选题」回布尔 true，若原样返回，前端字母匹配不到
+                            // → 一个选项都点不上 → 页面卡住不翻页。这里视为 miss 继续模糊搜索。
+                            if(!valueUsableForType(vals, q)){
+                                Log.i(TAG,"精确命中但值不合题型, 视为 miss 继续模糊搜索: type="+q.type+" vals="+vals);
+                                vals=null;
+                            } else {
+                                return vals;
+                            }
                         }
                     }
                 }
@@ -443,6 +451,44 @@ public class KsnTiku {
     // ================= 答案解析: 答案 → 页面能用的值 =================
 
     /** 把题库返回的答案片段整形成 KSN 页面能直接提交的值; 无法可靠映射 → null (宁可不选也不选错) */
+    /** 题库返回值是否**真的能用于这个题型**。
+     *  选择题/判断题：必须能落到选项字母或对错语义；
+     *  填空题/简答：只要是非布尔文字就认（布尔字面量必然是题型误判）。
+     *  返回 false 的答案一律当 miss 处理，交模糊搜索/模型，绝不硬填。 */
+    static boolean valueUsableForType(List<String> vals, Q q){
+        if(vals==null||vals.isEmpty()||q==null) return false;
+        String t=q.type==null?"":q.type.trim().toLowerCase();
+        boolean judge=t.indexOf("judge")>=0||t.indexOf("判断")>=0||t.indexOf("对错")>=0;
+        boolean essay=t.indexOf("essay")>=0||t.indexOf("fill")>=0||t.indexOf("short")>=0
+            ||t.indexOf("填空")>=0||t.indexOf("简答")>=0||t.indexOf("论述")>=0||t.indexOf("名词")>=0;
+        boolean choice=!judge && !essay && !q.opts.isEmpty();
+        for(int i=0;i<vals.size();i++){
+            String v=vals.get(i);
+            if(v==null) continue;
+            String s2=v.trim();
+            if(s2.length()==0) continue;
+            String n=norm(s2);
+            if(judge){
+                if(isTrue(n)||isFalse(n)) return true;
+                continue;
+            }
+            if(essay){
+                // 简答/填空：布尔字面量一定是题型误判（实测简答被填 false）
+                if(isTrue(n)||isFalse(n)) continue;
+                if(n.length()>0) return true;
+                continue;
+            }
+            if(choice){
+                // 选择题：单字母 or 能在选项正文里找到对应项
+                if(s2.length()<=8 && isAlpha(s2)) return true;
+                if(matchOptions(vals,q.opts,q.letters)!=null) return true;
+                continue;
+            }
+            return true;   // 未知题型：宽松
+        }
+        return false;
+    }
+
     static String shape(List<String> vals, Q q){
         if(vals==null||vals.isEmpty()||q==null) return null;
         String t=q.type==null?"":q.type.trim().toLowerCase();
