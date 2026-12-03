@@ -234,8 +234,34 @@
     var raw=(""+r).trim();
     if(isErrResp(raw)){ ksnLastAnswerValid=false; setMsg("模型 未 回 答 (未 配 key/端 点 或 调 用 失 败), 未 填 写"); return "模型 未 回 答 · 未 填 写 (请 检 查 KSN 设 置)"; }
     var a=tryParseAnswers(raw);
-    if(a&&a.length){ ksnLastAnswerValid=true; window.__ksnAutoFill(a); setMsg("filled "+a.length+" q"); return "已回填 "+a.length+" 题"; }
-    if(raw){ ksnLastAnswerValid=true; window.__ksnAutoFill([{qid:"q0",value:raw}]); setMsg("answered: "+raw.slice(0,40)); return "已作答: "+raw.slice(0,40); }
+    // ============================================================
+    // BUGFIX(选项没选就跳下一题) —— 翻页门控必须看「真填了几处」
+    // ------------------------------------------------------------
+    // 原来是只要解析出答案就 ksnLastAnswerValid=true，于是
+    // homePagerTick 立刻满足 __ksnAnsPage===cur 把这一页翻走；
+    // 而实际上可能一个选项都没点中（题型不符 / 答案对不上选项 / 页面结构变了），
+    // 表现为「有些选项没选、甚至没答就跳到下一题」。
+    //
+    // 现在改成：只有 __ksnAutoFill 返回 >0（确实写进去了）才算这页答完。
+    // 没填进去 → ksnLastAnswerValid=false → 不翻页、不交卷，
+    // 留给下一轮重试 / 人工处理，绝不悄悄跳过。
+    // ============================================================
+    if(a&&a.length){
+      var n=window.__ksnAutoFill(a);
+      n=(typeof n==="number")?n:0;
+      ksnLastAnswerValid=(n>0);
+      setMsg("filled "+n+" / "+a.length);
+      if(n<=0) return "已取到答案但未填进去 ("+a.length+" 题) · 停在本页不翻";
+      return "已回填 "+n+" / "+a.length+" 题";
+    }
+    if(raw){
+      var n2=window.__ksnAutoFill([{qid:"q0",value:raw}]);
+      n2=(typeof n2==="number")?n2:0;
+      ksnLastAnswerValid=(n2>0);
+      setMsg("answered: "+raw.slice(0,40));
+      if(n2<=0) return "已取到答案但未填进去 · 停在本页不翻";
+      return "已作答: "+raw.slice(0,40);
+    }
     ksnLastAnswerValid=false; return "无答案";
   }
 
@@ -309,6 +335,7 @@
 
       var _groups=_optionGroups();
       var _handled=false;
+      var _filled=0;                 // 实际填充成功的处数（返回给调用方做翻页门控）
 
       if(_groups.length){
         for(var gi=0; gi<_groups.length; gi++){
@@ -343,10 +370,13 @@
               if(bi>=0){ try{ grp.spans[bi].click(); clicked=true; }catch(_){} }
             }
           }
-          if(clicked) _handled=true;
+          if(clicked){ _handled=true; _filled++; }
         }
-        // 选项处理过了就直接结束，绝不再掉进「填空」分支去乱填输入框
-        if(_handled) return;
+        // 选项处理过了就结束，绝不再掉进「填空」分支去乱填输入框。
+        // 注意返回填充数：一处都没点中时必须让调用方知道，否则会误翻页。
+        if(_handled) return _filled;
+        // 有选项但一个都没点中 → 别翻页，留着让人/重试处理
+        if(_groups.length) return 0;
       }
 
       if(!_groups.length){
@@ -371,7 +401,7 @@
               var el2=eds[ei];
               if(el2===ta) continue;
               if(!(el2.offsetWidth>0||el2.offsetHeight>0)) continue;
-              try{ setNativeValue(el2, fv); filled=true; }catch(_){}
+              try{ setNativeValue(el2, fv); filled=true; _filled++; }catch(_){}
               if(filled) break;
             }
             // b) iframe 富文本 (同源才能进；跨域会抛，忽略)
@@ -384,10 +414,10 @@
                   if(b.getAttribute("contenteditable")||doc.designMode==="on"){
                     b.focus(); b.innerHTML=fv.replace(/</g,"&lt;");
                     b.dispatchEvent(new Event("input",{bubbles:true}));
-                    filled=true; break;
+                    filled=true; _filled++; break;
                   }
                   var t2=doc.querySelector('textarea,[contenteditable="true"]');
-                  if(t2){ setNativeValue(t2,fv); filled=true; break; }
+                  if(t2){ setNativeValue(t2,fv); filled=true; _filled++; break; }
                 }catch(_){ }
               }
             }
@@ -408,8 +438,8 @@
           // 填 空/简 答: 加 宽 输 入 框 匹 配 (题 内 联 input / contenteditable / 多 空), 多 空 按 空 格 拆 分 填
           var tas=items[i].querySelectorAll('textarea,[contenteditable=true],input[type=text],input:not([type]),.edui-textarea,[class*=answer],[class*=fill],[class*=blank],[class*=kong]');
           if(tas && tas.length){
-            if(val.indexOf(" ")>=0 && tas.length>1){ var parts=val.split(/\s+/); for(var bi=0;bi<tas.length&&bi<parts.length;bi++) setNativeValue(tas[bi], parts[bi]); }
-            else { setNativeValue(tas[0], val); }
+            if(val.indexOf(" ")>=0 && tas.length>1){ var parts=val.split(/\s+/); for(var bi=0;bi<tas.length&&bi<parts.length;bi++){ setNativeValue(tas[bi], parts[bi]); _filled++; } }
+            else { setNativeValue(tas[0], val); _filled++; }
           }
           continue;
         }
@@ -432,8 +462,12 @@
           if(doC){ try{opts[k].click();}catch(_){} }
         }
       }
-      setMsg("filled "+answers.length+" answers");
-    }catch(e){ setMsg("fill error: "+e); }
+      setMsg("filled "+_filled+" / "+answers.length);
+      // 返回「实际填充成功的处数」：
+      // 调用方拿它做翻页门控 —— 原来是只要模型/题库给了答案就翻页，
+      // 结果没点中选项的题被直接跳过（用户实测：选项没选就跳下一题）。
+      return _filled;
+    }catch(e){ setMsg("fill error: "+e); return 0; }
   };
 
   function buildVisionContent(qs){
@@ -578,7 +612,7 @@
             if(isResp){ content=(d&&d.output_text)||ksnResponsesText(d)||JSON.stringify(d); }
             else{ content=(d&&d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].content)||JSON.stringify(d); }
             var ans=tryParseAnswers(content);
-            if(ans&&ans.length && !isErrResp(content)){ ksnLastAnswerValid=true; window.__ksnAutoFill(ans); window.__ksnAnsPage=curPageNum(); dumpToBackend("answers",{questions:batchText(lastQuestions),answerResult:"filled "+ans.length+" (fetch)",raw:content}); }
+            if(ans&&ans.length && !isErrResp(content)){ var _n3=window.__ksnAutoFill(ans); _n3=(typeof _n3==="number")?_n3:0; ksnLastAnswerValid=(_n3>0); if(_n3>0) window.__ksnAnsPage=curPageNum(); dumpToBackend("answers",{questions:batchText(lastQuestions),answerResult:"filled "+_n3+"/"+ans.length+" (fetch)",raw:content}); }
             else { ksnLastAnswerValid=false; dumpToBackend("answers",{questions:batchText(lastQuestions),answerResult:"raw-fetched/err",raw:content});
               if(!isErrResp(content) && !hasImgNow){ ksnFallbackFill(); }
               else if(hasImgNow){ setMsg("视 觉 未 答 出 → 不 填 写 (图 题 不 瞎 选)"); }
