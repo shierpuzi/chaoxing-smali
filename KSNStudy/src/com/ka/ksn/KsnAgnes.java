@@ -1,0 +1,563 @@
+package com.ka.ksn;
+import android.content.Context;
+import android.util.Log;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
+/** KSN Agnes 答题桥: 优先用 用户 配置 (ksn_user.json, 设置 页 里 填 的), 没有 则 内置 默认.
+ *  新增 字段: contextWindow(上下文 容量) / maxTokens(单次 最大 输出) / vision(是否 支持 视觉) /
+ *            deepThink(深度 思考 开关, 关=reasoning none=更 快) / elementAutoAnswer(识别 元素 自动 答题). */
+public class KsnAgnes {
+  // 不 预 置 任 何 凭 据/模 型 名 (免 得 发 布 的 APK 里 带 走 用 户 的 key): 全 部 用 户 在 设 置 里 自 填 (ksn_user.json)
+  private static final String DEF_API="";
+  private static final String DEF_KEY="";
+  private static final String DEF_MODEL="";
+  private static final String SYS="\u4f60\u662f\u8d85\u7ea7\u8f85\u5bfc\u3002\u7528\u6237\u6309\u6279\u6b21\u7ed9\u4f60\u7f16\u53f7\u9898\u76ee\uff0c\u6bcf\u884c\u4ee5 [\u5e8f\u53f7] (\u9898\u578b) \u5f00\u5934\uff0c\u9898\u578b\u662f single/multi/judge/essay/page \u4e4b\u4e00\uff08\u53ef\u80fd\u5e26\u300c\u542b\u56feN\u300d\uff09\u3002\u4e25\u683c\u6309\u9898\u578b\u7ed9\u7b54\u6848\uff0c\u4e0d\u8981\u8de8\u9898\u578b\uff1asingle \u53ea\u8f93\u51fa\u4e00\u4e2a\u9009\u9879\u5b57\u6bcd(\u5982 B)\uff1bmulti \u53ea\u8f93\u51fa\u591a\u4e2a\u9009\u9879\u5b57\u6bcd\u4e14\u6309\u5b57\u6bcd\u5e8f(\u5982 ABD)\uff1bjudge \u53ea\u8f93\u51fa\u300c\u5bf9\u300d\u6216\u300c\u9519\u300d\u4e24\u4e2a\u5b57\uff0c\u7edd\u4e0d\u8f93\u51fa true/false\uff1bessay \u662f\u586b\u7a7a/\u7b80\u7b54/\u8bba\u8ff0\uff0c\u8f93\u51fa\u7b54\u6848\u6b63\u6587\uff0c\u7edd\u4e0d\u8f93\u51fa true/false/\u5bf9/\u9519 \u8fd9\u7c7b\u5224\u65ad\u8bcd\uff1bpage \u662f\u6574\u9875\u8bf4\u660e\u4e0d\u662f\u9898\u76ee\uff0cvalue \u7559\u7a7a\u3002\u7edd\u4e0d\u590d\u8ff0\u9898\u76ee\u3002\u53ea\u8f93\u51fa JSON: {\"answers\":[{\"qid\":\"q0\",\"value\":\"...\"}]}";
+
+  /** 读 用户 配置 → 一个 结构 (缺 字段 给 默认) */
+  public static class Cfg {
+    String api=DEF_API, key=DEF_KEY, model=DEF_MODEL, visionModel="";
+    String mode="chat";   // 接 入 模 式: chat=/chat/completions (OpenAI 标 准) | responses=/responses (AI Responses)
+    boolean vision=false, deepThink=false, elementAutoAnswer=true, focusPin=true;
+    double temperature=0; String reasoning="none";
+    String reasoningLevels="none,low,medium,high,max";
+    int contextWindow=128000, maxTokens=4096, maxBatch=80;
+    boolean autoExam=true, autoWork=true, autoQuiz=true, autoSubmit=false;  // 自动 交 卷 默 认 关, 需 用 户 在 设 置 显 式 打 开
+    boolean chainWork=false;   // 串 联 作 业: 一 套 交 完 自 动 回 列 表 开 下 一 套 未 做 的 继 续 答 (默 认 关)
+    boolean autoSign=false, faceSign=false, signMock=true, signGesture=false, aiRecheck=false;
+    boolean signUseLockLoc=false;   // 定 位 签 到 走 KSN 锁 定 坐 标 (开=屏蔽 真 实 定 位 注 入 锁 定 坐 标; 关=学 习通 真 实 定 位)
+    boolean signCodeAuto=true;      // 签 到 码 自 动: 后 台 捕 获/获 取 签 到 码 → 签 到 页 自 动 填 写
+    boolean signAutoMakeup=true;    // 过 期/缺 签 自 动 补 签 (课 程 后 台 自 动 点 补 签 入 口)
+    String contextMode="independent";  // independent=每 题 独 立 不 看 上 下 文(默 认) | continuous=连 贯 带 上 下 文
+    String answerSpeed="normal";       // 答 题 速 度 档: slow≈5s/题(防 感 知) | normal≈2s/题 | fast≈1s/题(最 快, 一 秒 一 道 题)
+    String loginAccount="", loginPassword="";
+    boolean autoRelogin=false, keepSession=true;  // 被 踢 后 自 动 重 登 / 更 新 保 留 登 录+配 置
+    boolean bgAutoSubmit=false;   // 后 台 自 动 作 答 并 提 交: 学 习 通 退 后 台 也 继 续 答+交 (监 测 服 务 激 进 保 活)
+    boolean autoBack=false;      // 交 卷 完 成 后 自 动 后 退 一 层 (回 学 习通 列 表, 免 手 动 找 退 出)
+    boolean keepScreenOn=false;  // KSN 运 行 时 屏 幕 常 亮 (webview JS 永 不 挂 起, 100% 可 靠 的 挂 机 模 式)
+    boolean bgKeepAwake=false;   // 熄 屏 保 活: CPU 唤 起 锁 + 尽 力 防 杀 (VIVO 等 激 进 系 统 不 保 证 webview 不 挂 起)
+    // 签 到 增 强: 二 维 码 / 拍 照 云 盘 / 签 退 (默 认 全 关)
+    boolean qrSign=false, photoSign=false, signOut=false;
+    // 题 库 (免 费 库 + 付 费 库 卡 密 池; 题 库 优 先, 大 模 型 兜 底) — 公 网 题 库, 无 需 学 通 登 录 态
+    boolean tikuFirst=true;      // 答 题 时 先 查 题 库, 命 中 直 接 用; 全 miss 才 走 模 型 (关 = 行 为 与 无 题 库 时 完 全 一 致)
+    boolean tikuFree=true;       // 免 费 库 (cx.icodef.com) 开 关: 不 用 卡 密、不 耗 额 度, 服 务 端 限 1 并 发 (已 串 行)
+    String tikuFreeKey="";       // 免 费 库 的 Go题 key (可 选; 空 串 不 发 Authorization, 服 务 端 会 拒)
+    String tikuKeys="";          // 付 费 库 卡 密 池 (逗 号 分 隔, 从 前 往 后 用, 废 一 张 换 下 一 张)
+    String tikuEndpoint="search.tikuhai.com";  // 付 费 库 端 点 (只 填 域 名 会 自 动 补 /api/open/v1)
+    int tikuTimeout=20;          // 题 库 单 次 请 求 超 时 (秒; 5~30)
+  }
+
+  public static Cfg load(Context c){
+    if(c==null){ try{ c=com.ka.ksn.KsnInject.appCtx; }catch(Throwable t){} }
+    Cfg x=new Cfg();
+    if(c!=null){
+      try{
+        String raw=KsnConfig.load(c);
+        if(raw!=null && raw.length()>2){
+          JSONObject o=new JSONObject(raw);
+          x.api=o.optString("endpoint",x.api); x.key=o.optString("apiKey",x.key);
+          x.model=o.optString("model",x.model); x.visionModel=o.optString("visionModel",x.visionModel);
+          x.mode=o.optString("mode","chat");
+          x.vision=o.optBoolean("vision",false);
+          x.deepThink=o.optBoolean("deepThink",false);
+          x.elementAutoAnswer=o.optBoolean("elementAutoAnswer",true);
+          x.focusPin=o.optBoolean("focusPin",true);
+          if(o.has("temperature")) x.temperature=o.getDouble("temperature");
+          x.reasoning=o.optString("reasoning","none");
+          x.reasoningLevels=o.optString("reasoningLevels", x.reasoningLevels);
+          if(o.has("contextWindow")) x.contextWindow=o.getInt("contextWindow");
+          if(o.has("maxTokens")) x.maxTokens=o.getInt("maxTokens");
+          if(o.has("maxBatch")) x.maxBatch=o.getInt("maxBatch");
+          JSONObject a=o.optJSONObject("auto");
+          if(a!=null){ x.autoExam=a.optBoolean("exam",true); x.autoWork=a.optBoolean("work",true);
+            x.autoQuiz=a.optBoolean("quiz",true); x.autoSubmit=a.optBoolean("submit",false);
+            x.chainWork=a.optBoolean("chain",false); }
+          x.autoSign=o.optBoolean("autoSign",false); x.faceSign=o.optBoolean("faceSign",false); x.signMock=o.optBoolean("signMock",true); x.signGesture=o.optBoolean("signGesture",false); x.aiRecheck=o.optBoolean("aiRecheck",false);
+          x.signUseLockLoc=o.optBoolean("signUseLockLoc",false); x.signCodeAuto=o.optBoolean("signCodeAuto",true); x.signAutoMakeup=o.optBoolean("signAutoMakeup",true);
+          x.contextMode=o.optString("contextMode","independent");
+          x.answerSpeed=o.optString("answerSpeed","normal");
+          x.loginAccount=o.optString("loginAccount",""); x.loginPassword=o.optString("loginPassword","");
+          x.autoRelogin=o.optBoolean("autoRelogin",false); x.keepSession=o.optBoolean("keepSession",true);
+          x.bgAutoSubmit=o.optBoolean("bgAutoSubmit",false);
+          x.autoBack=o.optBoolean("autoBack",false);
+          x.keepScreenOn=o.optBoolean("keepScreenOn",false);
+          x.bgKeepAwake=o.optBoolean("bgKeepAwake",false);
+          x.qrSign=o.optBoolean("qrSign",false); x.photoSign=o.optBoolean("photoSign",false); x.signOut=o.optBoolean("signOut",false);
+          x.tikuFirst=o.optBoolean("tikuFirst",true);
+          x.tikuFree=o.optBoolean("tikuFree",true);
+          x.tikuFreeKey=o.optString("tikuFreeKey","");
+          x.tikuKeys=o.optString("tikuKeys", o.optString("TIKUHAI_KEYS",""));
+          x.tikuEndpoint=o.optString("tikuEndpoint",x.tikuEndpoint);
+          if(o.has("tikuTimeout")) x.tikuTimeout=o.optInt("tikuTimeout",x.tikuTimeout);
+        }
+      }catch(Throwable t){ Log.i("KSN-AGNES","cfg err="+t.getMessage()); }
+    }
+    return x;
+  }
+
+  /** 实际 reasoning_effort: 深度 思考 关 → none (最 快); 开 → 用 配置 reasoning (或 high) */
+  static String effReasoning(Cfg x){ return x.deepThink ? (x.reasoning==null||x.reasoning.length()==0?"high":x.reasoning) : "none"; }
+
+  /** 接 入 模 式 → OpenAI 标 准 后 缀. 用户 只 填 到 /v1, 后 缀 由 这 里 拼. */
+  static String modeSuffix(Cfg x){ return (x.mode!=null&&x.mode.equals("responses"))?"/responses":"/chat/completions"; }
+  /** 组 出 最 终 请 求 URL: 先 剥 掉 已 有 后 缀 取 到 基 址, 再 拼 当 前 模 式 后 缀. 存 的 是 全 chat 地 址 也 能 切 responses. */
+  static String fullApi(Cfg x){
+    String b=x.api==null?"":x.api.trim();
+    b=b.replaceFirst("/chat/completions$","");
+    b=b.replaceFirst("/responses$","");
+    b=b.replaceFirst("/completions$","");
+    while(b.endsWith("/")) b=b.substring(0,b.length()-1);
+    if(b.length()==0) return "";   // 用 户 未 填 基 址 → 空 (不 预 置 任 何 提 供 方)
+    return b+modeSuffix(x);
+  }
+  static boolean isResponses(Cfg x){ return x.mode!=null&&x.mode.equals("responses"); }
+
+  /** 内置 answer (无 Context): 走 默认 配置 */
+  public static String answer(String questionsText){ return answer(null, questionsText); }
+
+  /** 纯 文 本 答 题: 题 库 优 先 (免 费 库 → 付 费 卡 密 池), 全 miss 时 纯 模 型 (与 无 题 库 时 完 全 一 致) */
+  public static String answer(Context ctx, String questionsText){
+    Cfg x=load(ctx);
+    if(x.tikuFirst && questionsText!=null && questionsText.length()>0){
+      try{
+        String t=tikuAnswer(ctx, x, questionsText);
+        if(t!=null) return t;   // 题 库 全 覆 盖 (全 命 中) 或 部 分 命 中 已 与 模 型 合 并
+      }catch(Throwable t){ Log.i("KSN-AGNES","tiku err="+t); }   // 题 库 挂 了 绝 不 影 响 答 题
+    }
+    return ask(ctx, questionsText, null);
+  }
+
+  /** 题 库 编 排: 全 命 中 → 只 用 题 库 (省 模 型); 部 分 命 中 → 剩 余 题 交 模 型, 合 并 后 返 回;
+   *  0 命 中 / 题 库 关 / 不 是 批 格 式 → null (调 用 方 回 落 纯 模 型, 行 为 不 变)。 */
+  private static String tikuAnswer(Context ctx, Cfg x, String questionsText){
+    String txt=questionsText==null?"":questionsText.trim();
+    if(txt.length()==0 || txt.charAt(0)!='[') return null;  // 带 上 下 文 前 缀 / 非 批 格 式 → 跳 过 题 库, 走 模 型
+    String[] blocks=splitBatch(txt);
+    if(blocks==null || blocks.length==0) return null;
+    // 题 块 [idx] → 答案槽 位. app.js 的 scan() 让 idx 从 0 连 续, 而 __ksnAutoFill 用 "q"+位置 取答案,
+    // 所以 槽 位 就 是 题 块 序 号; 万一 索引 跳 号/不 从 0 起, 回 退 成 按 出 现 顺 序 (老实 按 位置 交)。
+    String[] tikuVals=new String[blocks.length];
+    String[] stems=new String[blocks.length];   // 题干预留: 前端按题干把答案对齐到具体那一道题
+    int[] idxs=new int[blocks.length];
+    boolean contiguous=true;
+    int hits=0;
+    // 免 费 库 串 行 (服务端限 1 并发) 且 有 1.2s 最 小 间 隔: 整 批 都 连 不 上 时 每 题 白 等 会 拖 慢 答 题,
+    // 所 以 只 给 第 一 题 一 次 探 路 机 会, 连 不 上 则 本 批 剩 下 的 题 直 接 走 付 费库/模 型。
+    boolean freeOk=true;
+    for(int i=0;i<blocks.length;i++){
+      java.util.regex.Matcher m=BATCH_LINE.matcher(blocks[i]);
+      if(!m.find()){ idxs[i]=i; contiguous=false; continue; }
+      idxs[i]=parseIntSafe(m.group(1),i);
+      if(idxs[i]!=i) contiguous=false;
+      String type=m.group(2)==null?"":m.group(2).trim();
+      String body=m.group(3)==null?"":m.group(3);
+      stems[i]=body==null?"":body;
+      KsnTiku.Q q=KsnTiku.parseBlock(type, body);
+      KsnTiku.Hit h=KsnTiku.lookup(ctx, x, q, freeOk);
+      if(i==0) freeOk=KsnTiku.freeReachable();   // 第 一 题 判 断 免 费 库 还 通 不 通
+      if(h==null) continue;
+      // 题库答案要按题型校验：选择题必须能落到 A/B/C/D，否则这个值填不进去
+      // （实测付费库对「单选题」返回了布尔 true —— 页面上 letters 为空 → 一个都不选，
+      //  随后 app.js 的兜底又把每题点成 A，整份作业全 A）。这类值丢弃，交模型重答。
+      if(!tikuValueFitsType(type, h.value)){
+        Log.i("KSN-AGNES","题库答案与题型不符, 丢弃转模型: type="+type+" value="+h.value);
+        continue;
+      }
+      hits++;
+      int slot=contiguous?i:indexOf(idxs,idxs[i],i);
+      if(slot<0 || slot>=tikuVals.length) slot=i;
+      tikuVals[slot]=h.value;
+    }
+    if(hits==0) return null;                    // 全 miss → 纯 模 型
+    if(hits<blocks.length){
+      // 部 分 命 中: 剩 余 题 交 模 型, 题 库 答 案 覆 盖 模 型 结 果
+      String ai=ask(ctx, questionsText, null);
+      java.util.Map<Integer,String> amap=aiAnswerMap(ai);
+      String[] merged=new String[blocks.length];
+      for(int i=0;i<blocks.length;i++){
+        merged[i]=(tikuVals[i]!=null && tikuVals[i].length()>0)? tikuVals[i]
+                 : (amap.containsKey(Integer.valueOf(i))? amap.get(Integer.valueOf(i)) : "");
+      }
+      Log.i("KSN-AGNES","题 库 "+hits+"/"+blocks.length+" 命 中, 其 余 模 型");
+      return buildAnswersJson(merged);
+    }
+    Log.i("KSN-AGNES","题 库 全 命 中 "+blocks.length+" 题, 跳 过 模 型");
+    return buildAnswersJson(tikuVals, stems);
+  }
+  private static int indexOf(int[] arr,int v,int def){
+    for(int i=0;i<arr.length;i++) if(arr[i]==v) return i;
+    return def;
+  }
+  /**
+   * 题库返回的值能不能直接填进这种题。
+   *
+   * 实测坑：付费库对「单选题」返回 value="true"（它内部把对错存成了布尔），
+   * app.js 走 `val.toUpperCase().replace(/[^A-Z]/g,"")` 得到 ""，一个选项都不点；
+   * 紧接着 app.js 的填充兜底又按旧逻辑点了第一项 → 整份作业全选 A。
+   *
+   * 这里按题型把明显不合格的值挡掉，让它回落模型重答（模型答不出就留空）。
+   *  - 选择/判断类：必须含有 A-H 字母，或对错语义（对/错/√/×/true/false/正确/错误）
+   *  - 填空/简答类：只要有非空文字就认
+   */
+  private static boolean tikuValueFitsType(String type,String value){
+    String v=value==null?"":value.trim();
+    if(v.length()==0) return false;
+    String t=type==null?"":type.toLowerCase();
+    boolean choice = t.contains("single")||t.contains("单选")||t.contains("multiple")||t.contains("multi")
+                   ||t.contains("多选")||t.contains("judge")||t.contains("判断")||t.contains("对错")
+                   ||t.contains("choice");
+    if(!choice){
+      // 填空/简答/论述(essay)：有文字就认，但**布尔字面量不算答案**。
+      // 实测踩过：某次简答题被模型判成判断题，回了 "false"，一路放行填进了简答框。
+      // 简答框里出现 true/false 必然是题型误判，宁可留空让模型重答。
+      String low=v.toLowerCase();
+      if(low.equals("true")||low.equals("false")||v.equals("对")||v.equals("错")) return false;
+      return true;
+    }
+    if(t.contains("judge")||t.contains("判断")||t.contains("对错")) return true;  // 判断题任何值都交给 app.js 判对错
+    // 选择题：必须能解析出选项字母，否则这条答案就是废值
+    for(int i=0;i<v.length();i++){
+      char c=v.charAt(i);
+      if(c>='A' && c<='H') return true;
+      if(c>='a' && c<='h') return true;
+    }
+    return false;
+  }
+  /** 拆 批: app.js 的 batchText() 用 "\n\n" 连 题 块, 每 块 形 如 "[idx] (type) 题干" (不可变 宽 度) */
+  private static String[] splitBatch(String text){
+    String[] parts=text.split("\n\\s*\n+");
+    java.util.List<String> out=new java.util.ArrayList<String>();
+    for(int i=0;i<parts.length;i++){
+      String s=parts[i]==null?"":parts[i].trim();
+      if(s.length()>0) out.add(s);
+    }
+    return out.toArray(new String[0]);
+  }
+  /** app.js 批 格 式 行 头: "[12] (multi 含图1) 题干…" (题型 里 可 能 带 " 含图N") */
+  private static final java.util.regex.Pattern BATCH_LINE=
+    java.util.regex.Pattern.compile("(?s)^\\[(\\d+)\\]\\s*\\(([^)]*)\\)\\s*(.*)$");
+  private static int parseIntSafe(String s,int def){
+    try{ return Integer.parseInt(s.trim()); }catch(Throwable t){ return def; }
+  }
+  /** 解 析 模 型 返 回 {"answers":[{"qid":"q0","value":"A"}]} → pos→value (qid "q"+pos 或按 序) */
+  private static java.util.Map<Integer,String> aiAnswerMap(String aiResult){
+    java.util.Map<Integer,String> m=new java.util.HashMap<>();
+    try{
+      String s=aiResult==null?"":aiResult; int bs=s.indexOf("{"), be=s.lastIndexOf("}");
+      if(bs>=0&&be>bs) s=s.substring(bs,be+1);
+      JSONObject o=new JSONObject(s); JSONArray a=o.optJSONArray("answers");
+      if(a!=null){ for(int i=0;i<a.length();i++){ JSONObject q=a.optJSONObject(i); if(q==null) continue;
+        int pos=i; String qid=q.optString("qid","");
+        if(qid.startsWith("q")&&qid.length()>1){ try{ pos=Integer.parseInt(qid.substring(1)); }catch(Throwable t){} }
+        m.put(Integer.valueOf(pos), q.optString("value",""));
+      }}
+    }catch(Throwable t){}
+    return m;
+  }
+  /** 按 pos 拼 {"answers":[{"qid":"q0","value":..},..]} (空=该题留白) */
+  private static String buildAnswersJson(String[] vals){
+    return buildAnswersJson(vals, null);
+  }
+  /** 带题干的版本。前端 __ksnAutoFill 收到整批答案时，靠 stem 把每条答案
+   *  对齐到页面上具体那一道题——不带 stem 只能按下标猜，一屏多题时会错位。 */
+  private static String buildAnswersJson(String[] vals, String[] stems){
+    try{
+      JSONArray a=new JSONArray();
+      for(int i=0;i<vals.length;i++){
+        JSONObject q=new JSONObject();
+        q.put("qid","q"+i);
+        q.put("value", vals[i]==null?"":vals[i]);
+        if(stems!=null && i<stems.length && stems[i]!=null && stems[i].length()>0){
+          String st=stems[i];
+          if(st.length()>300) st=st.substring(0,300);   // 题干只用于对齐，不必全带上
+          q.put("stem", st);
+        }
+        a.put(q);
+      }
+      JSONObject o=new JSONObject(); o.put("answers", a); return o.toString();
+    }catch(Throwable t){ return "{\"answers\":[]}"; }
+  }
+
+  /** 视觉 答题 (图片 base64, 走 visionModel; 未 开 视觉 则 退 文本) */
+  public static String answerImage(Context ctx, String questionsText, String imageBase64){
+    Cfg x=load(ctx);
+    if(!x.vision || imageBase64==null || imageBase64.length()==0) return ask(ctx, questionsText, null);
+    return askWithImage(ctx, questionsText, imageBase64, x.visionModel.length()>0?x.visionModel:x.model);
+  }
+
+  private static String ask(Context ctx, String text, String modelOverride){
+    Cfg x=load(ctx);
+    String model=modelOverride!=null?modelOverride:x.model;
+    String reason=effReasoning(x);
+    String url=fullApi(x);
+    Log.i("KSN-AGNES","ask apiLen="+(x.api==null?-1:x.api.length())+" keyLen="+(x.key==null?-1:x.key.length())+" model="+(model==null?"":model)+
+      " url="+(url.length()>0?(url.substring(0,Math.min(50,url.length()))):"<EMPTY>")+" ctx="+(ctx==null?"null":ctx.getClass().getSimpleName()));
+    String body;
+    if(isResponses(x)){
+      body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature+",\"max_output_tokens\":"+x.maxTokens
+        +",\"input\":[{\"role\":\"system\",\"content\":"+json(SYS)+"},"
+        +"{\"role\":\"user\",\"content\":"+json(text)+"}]}";
+    } else {
+      body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature
+        +",\"max_tokens\":"+x.maxTokens+",\"reasoning_effort\":\""+esc(reason)+"\""
+        +",\"messages\":[{\"role\":\"system\",\"content\":"+json(SYS)+"},"
+        +"{\"role\":\"user\",\"content\":"+json(text)+"}]}";
+    }
+    String r=doPost(url, x.key, body, 60000);
+    return isResponses(x)? parseResponses(r) : extract(r);
+  }
+
+  private static String askWithImage(Context ctx, String text, String b64, String model){
+    Cfg x=load(ctx);
+    String reason=effReasoning(x);
+    String url=fullApi(x);
+    String body;
+    if(isResponses(x)){
+      // AI Responses: 内容块类型必须是 input_text / input_image。
+      // 混用 chat 的 "text" / "image_url" 会被服务端拒：
+      //   unknown variant `text`, expected one of `input_text`, `output_text`, `input_image`, ...
+      body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature
+        +",\"max_output_tokens\":"+x.maxTokens
+        +",\"input\":[{\"role\":\"system\",\"content\":"+json(SYS)+"},"
+        +"{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":"+json(text)+"},"
+        +"{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,"+esc(b64)+"\"}]}]}";
+    } else {
+      body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature
+        +",\"max_tokens\":"+x.maxTokens+",\"reasoning_effort\":\""+esc(reason)+"\""
+        +",\"messages\":[{\"role\":\"system\",\"content\":"+json(SYS)+"},"
+        +"{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":"+json(text)+"},"
+        +"{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,"+esc(b64)+"\"}}]}]}";
+    }
+    String r=doPost(url, x.key, body, 90000);
+    return isResponses(x)? parseResponses(r) : extract(r);
+  }
+
+  /** POST, 网 络 抖 动 重 试 一 次, 返 回 原 始 响 应. */
+  private static String doPost(String url, String key, String body, int readTO){
+    String r=postRaw(url, key, body, 20000, readTO);
+    if(isNetErr(r)) r=postRaw(url, key, body, 20000, readTO);
+    return r;
+  }
+  private static String postRaw(String api, String key, String body, int connTO, int readTO){
+    HttpURLConnection c=null;
+    try{
+      c=(HttpURLConnection)new URL(api).openConnection();
+      c.setRequestMethod("POST"); c.setConnectTimeout(connTO); c.setReadTimeout(readTO);
+      c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Authorization","Bearer "+key);
+      try(OutputStream os=c.getOutputStream()){ os.write(body.getBytes("UTF-8")); }
+      int code=c.getResponseCode();
+      InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+      String resp=readAll(is); Log.i("KSN-AGNES","code="+code+" len="+(resp==null?-1:resp.length()));
+      return resp==null?"":resp;
+    }catch(Exception e){ Log.i("KSN-AGNES","err="+e.getMessage()); return "{\"error\":\""+e.getMessage()+"\"}"; }
+    finally{ if(c!=null)c.disconnect(); }
+  }
+  /** 解 析 AI Responses (output_text / output[].content[].text). */
+  private static String parseResponses(String resp){
+    try{
+      JSONObject o=new JSONObject(resp);
+      if(o.has("output_text")) return o.optString("output_text","");
+      JSONArray out=o.optJSONArray("output");
+      if(out!=null){ StringBuilder sb=new StringBuilder();
+        for(int i=0;i<out.length();i++){ JSONObject it=out.optJSONObject(i); if(it==null)continue;
+          if(it.has("text")){ sb.append(it.optString("text","")); continue; }
+          JSONArray cont=it.optJSONArray("content");
+          if(cont!=null){ for(int j=0;j<cont.length();j++){ JSONObject p=cont.optJSONObject(j);
+            if(p!=null) sb.append(p.optString("text","")); } } }
+        if(sb.length()>0) return sb.toString(); }
+    }catch(Throwable t){}
+    return resp;
+  }
+
+  // ===== 设置 页 探测/测试 (全部 读 用户 配置, 不 写 新 凭据; 发 请求 前 校验 host) =====
+  private static boolean safeHost(String url){
+    try{
+      URL u=new URL(url);
+      String scheme=u.getProtocol()==null?"":u.getProtocol().toLowerCase();
+      if(!scheme.equals("http")&&!scheme.equals("https")) return false;
+      String host=u.getHost()==null?"":u.getHost().toLowerCase();
+      if(host.equals("localhost")||host.equals("0.0.0.0")||host.equals("[::1]")) return false;
+      if(host.startsWith("127.")) return false;
+      if(host.startsWith("10.")||host.startsWith("192.168.")||host.startsWith("169.254.")
+        ||host.startsWith("172.16.")||host.startsWith("172.17.")||host.startsWith("172.18.")||host.startsWith("172.19.")
+        ||host.startsWith("172.20.")||host.startsWith("172.21.")||host.startsWith("172.22.")||host.startsWith("172.23.")
+        ||host.startsWith("172.24.")||host.startsWith("172.25.")||host.startsWith("172.26.")||host.startsWith("172.27.")
+        ||host.startsWith("172.28.")||host.startsWith("172.29.")||host.startsWith("172.30.")||host.startsWith("172.31.")) return false;
+      if(host.startsWith("fc00")||host.startsWith("fe80")) return false;
+      return true;
+    }catch(Throwable t){ return false; }
+  }
+  private static String modelsUrl(String api){
+    String u=api==null?"":api;
+    if(u.contains("/chat/completions")) u=u.replace("/chat/completions","/models");
+    else if(u.endsWith("/completions")) u=u.substring(0,u.length()-"/completions".length())+"/models";
+    else if(!u.endsWith("/models")) u=u+"/models";
+    return u;
+  }
+  /** 测 模型 连接: 发 一 条 最 小 请求 (按 模 式). OK / FAIL. */
+  public static String testConnection(Context ctx){
+    Cfg x=load(ctx);
+    if(!safeHost(x.api)) return "FAIL: 非 合法/私有 地址 "+x.api;
+    String body=isResponses(x)
+      ? "{\"model\":\""+esc(x.model)+"\",\"max_output_tokens\":1,\"input\":[{\"role\":\"user\",\"content\":\"ping\"}]}"
+      : "{\"model\":\""+esc(x.model)+"\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}";
+    String r=tcOnce(x, body);
+    if(isNetErr(r)) r=tcOnce(x, body);   // 模拟 器 SSL reset/抖 动 → 重 试 一 次
+    return r;
+  }
+  private static String tcOnce(Cfg x, String body){
+    HttpURLConnection c=null;
+    try{
+      c=(HttpURLConnection)new URL(fullApi(x)).openConnection();
+      c.setRequestMethod("POST"); c.setConnectTimeout(15000); c.setReadTimeout(30000);
+      c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Authorization","Bearer "+x.key);
+      try(OutputStream os=c.getOutputStream()){ os.write(body.getBytes("UTF-8")); }
+      int code=c.getResponseCode();
+      InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+      String resp=readAll(is);
+      if(code>=200&&code<300) return "OK: 连接 通 · model="+x.model+" · "+(isResponses(x)?"AI Responses":"Chat Completions")+" · HTTP "+code;
+      return "FAIL: HTTP "+code+" · "+(resp==null?"":(resp.length()>220?resp.substring(0,220):resp));
+    }catch(Exception e){ return "FAIL: "+e.getMessage(); }
+    finally{ if(c!=null)c.disconnect(); }
+  }
+  /** 拉 模型 列表 (GET /models, 用 当前 key). 返回 可 选 模型 id (换行 分 隔) 或 FAIL. */
+  public static String listModels(Context ctx){
+    Cfg x=load(ctx);
+    String mu=modelsUrl(x.api);
+    if(!safeHost(mu)) return "FAIL: 非 合法/私有 地址 "+mu;
+    HttpURLConnection c=null;
+    try{
+      c=(HttpURLConnection)new URL(mu).openConnection();
+      c.setRequestMethod("GET"); c.setConnectTimeout(15000); c.setReadTimeout(30000);
+      c.setRequestProperty("Authorization","Bearer "+x.key);
+      int code=c.getResponseCode();
+      InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+      String resp=readAll(is);
+      if(code>=200&&code<300){
+        try{
+          JSONObject o=new JSONObject(resp); JSONArray arr=o.optJSONArray("data");
+          if(arr!=null){ StringBuilder b=new StringBuilder();
+            for(int i=0;i<arr.length();i++){ JSONObject m=arr.optJSONObject(i); if(m!=null&&m.has("id")) b.append(m.optString("id")).append('\n'); }
+            if(b.length()>0) return b.toString(); }
+        }catch(Throwable t){}
+        return resp;
+      }
+      return "FAIL: HTTP "+code+" · "+(resp==null?"":(resp.length()>220?resp.substring(0,220):resp));
+    }catch(Exception e){ return "FAIL: "+e.getMessage(); }
+    finally{ if(c!=null)c.disconnect(); }
+  }
+  /** 探 该 模型 支持 的 思考 档位: none 恒 有; low/medium/high/max 各 发 最 小 请求 试 探 是 否 被 接 受. 回 逗号 分 隔 可 用 档位. */
+  public static String probeThinking(Context ctx){
+    Cfg x=load(ctx);
+    if(!safeHost(x.api)) return "FAIL: 非 合法/私有 地址 "+x.api;
+    String url=fullApi(x);
+    String[] cand={"none","low","medium","high","max"};
+    StringBuilder ok=new StringBuilder("none");
+    for(int i=1;i<cand.length;i++){
+      String r=cand[i];
+      String body=isResponses(x)
+        ? "{\"model\":\""+esc(x.model)+"\",\"max_output_tokens\":1,\"reasoning\":{\"effort\":\""+r+"\"},\"input\":[{\"role\":\"user\",\"content\":\"ping\"}]}"
+        : "{\"model\":\""+esc(x.model)+"\",\"max_tokens\":1,\"reasoning_effort\":\""+r+"\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}";
+      HttpURLConnection c=null;
+      try{
+        c=(HttpURLConnection)new URL(url).openConnection();
+        c.setRequestMethod("POST"); c.setConnectTimeout(10000); c.setReadTimeout(20000);
+        c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Authorization","Bearer "+x.key);
+        try(OutputStream os=c.getOutputStream()){ os.write(body.getBytes("UTF-8")); }
+        int code=c.getResponseCode();
+        InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+        readAll(is);
+        if(code>=200&&code<300) ok.append(",").append(r);
+      }catch(Throwable t){ }
+      finally{ if(c!=null)c.disconnect(); }
+    }
+    return "OK: "+ok.toString();
+  }
+  /** 测 视觉 分析: 用 一 张 图 base64 发 视觉 请求. OK / FAIL. */
+  public static String testVision(Context ctx, String imageB64){
+    Cfg x=load(ctx);
+    if(!safeHost(x.api)) return "FAIL: 非 合法/私有 地址 "+x.api;
+    if(imageB64==null||imageB64.length()==0) return "FAIL: 没有 测试 图 (先 拍/选 一 张)";
+    String vm=x.visionModel.length()>0?x.visionModel:x.model;
+    String reason=effReasoning(x);
+    String body;
+    if(isResponses(x)){
+      body="{\"model\":\""+esc(vm)+"\",\"max_output_tokens\":48,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"这是 什么 图标/应用/图片? 一 句 话 说 你 认 出 了 什 么\"},"
+        +"{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,"+esc(imageB64)+"\"}]}]}";
+    } else {
+      body="{\"model\":\""+esc(vm)+"\",\"max_tokens\":48,\"reasoning_effort\":\""+esc(reason)+"\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"这是 什么 图标/应用/图片? 一 句 话 说 你 认 出 了 什 么 (能 说 出 一 个 名 称 即 为 识别 成 功, 不 强 求 准 确)\"},"
+        +"{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,"+esc(imageB64)+"\"}}]}]}";
+    }
+    String r=tvOnce(x, vm, body);
+    if(isNetErr(r)) r=tvOnce(x, vm, body);   // SSL reset/抖 动 → 重 试
+    return r;
+  }
+  private static String tvOnce(Cfg x, String vm, String body){
+    HttpURLConnection c=null;
+    try{ c=(HttpURLConnection)new URL(fullApi(x)).openConnection();
+      c.setRequestMethod("POST"); c.setConnectTimeout(15000); c.setReadTimeout(60000);
+      c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Authorization","Bearer "+x.key);
+      try(OutputStream os=c.getOutputStream()){ os.write(body.getBytes("UTF-8")); }
+      int code=c.getResponseCode();
+      InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+      String resp=readAll(is);
+      if(code>=200&&code<300) return "OK: 视觉 可 用 · model="+vm+" · HTTP "+code+" · "+(resp==null?"":resp.length()+"B");
+      return "FAIL: HTTP "+code+" · "+(resp==null?"":(resp.length()>220?resp.substring(0,220):resp));
+    }catch(Exception e){ return "FAIL: "+e.getMessage(); }
+    finally{ if(c!=null)c.disconnect(); }
+  }
+
+  private static String post(Context ctx, String api, String key, String body){
+    // 网络 抖 动 (SSL reset/超时) 重试 一 次; 4xx/5xx 业务 错 不 重 试
+    String r=postOnce(api, key, body, 20000, 60000);
+    if(isNetErr(r)) r=postOnce(api, key, body, 20000, 60000);
+    return r;
+  }
+  private static String postOnce(String api, String key, String body, int connTO, int readTO){
+    HttpURLConnection c=null;
+    try{
+      c=(HttpURLConnection)new URL(api).openConnection();
+      c.setRequestMethod("POST"); c.setConnectTimeout(connTO); c.setReadTimeout(readTO);
+      c.setDoOutput(true); c.setRequestProperty("Content-Type","application/json"); c.setRequestProperty("Authorization","Bearer "+key);
+      try(OutputStream os=c.getOutputStream()){ os.write(body.getBytes("UTF-8")); }
+      int code=c.getResponseCode();
+      InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
+      String resp=readAll(is); Log.i("KSN-AGNES","code="+code+" len="+(resp==null?-1:resp.length()));
+      return extract(resp);
+    }catch(Exception e){ Log.i("KSN-AGNES","err="+e.getMessage()); return "{\"error\":\""+e.getMessage()+"\"}"; }
+    finally{ if(c!=null)c.disconnect(); }
+  }
+  /** 是 不 是 网络 层 错 (SSL reset/超 时/连 不 上) → 值 得 重 试; 模 型 业 务 错 不 重 试 */
+  private static boolean isNetErr(String r){
+    if(r==null) return false;
+    return r.contains("SSL")||r.contains("Read error")||r.contains("SocketTimeout")||r.contains("SocketTimeoutException")
+      ||r.contains("reset")||r.contains("refused")||r.contains("Failed to connect")||r.contains("UnknownHost")||r.contains("connect timed out");
+  }
+
+  private static String esc(String s){ return s==null?"":s.replace("\"","\\\""); }
+  private static String json(String s){ StringBuilder b=new StringBuilder("\"");
+    for(int i=0;i<s.length();i++){ char ch=s.charAt(i);
+      switch(ch){ case '"': b.append("\\\""); break; case '\\': b.append("\\\\"); break;
+        case '\n': b.append("\\n"); break; case '\r': b.append("\\r"); break; case '\t': b.append("\\t"); break;
+        default: if(ch<32) b.append(String.format("\\u%04x",(int)ch)); else b.append(ch); } }
+    return b.append('"').toString(); }
+  private static String extract(String resp){
+    try{
+      int i=resp.indexOf("\"content\""); if(i<0)return resp;
+      i=resp.indexOf(':',i); int j=resp.indexOf('"',i+1); int k=resp.indexOf('"',j+1);
+      String c0=resp.substring(j+1,k); StringBuilder o=new StringBuilder(); int m=0;
+      while(m<c0.length()){ char ch=c0.charAt(m);
+        if(ch=='\\'&&m+1<c0.length()){ char nx=c0.charAt(m+1);
+          switch(nx){ case 'n':o.append('\n');break; case 't':o.append('\t');break; case '"':o.append('"');break; case '\\':o.append('\\');break;
+            case 'u': o.append((char)Integer.parseInt(c0.substring(m+2,m+6),16)); m+=4; break; default:o.append(nx); } m+=2; continue; }
+        o.append(ch); m++; }
+      return o.toString();
+    }catch(Exception e){ return resp; }
+  }
+  private static String readAll(InputStream is)throws IOException{ if(is==null)return "";
+    BufferedReader r=new BufferedReader(new InputStreamReader(is,"UTF-8")); StringBuilder b=new StringBuilder(); String l;
+    while((l=r.readLine())!=null) b.append(l).append('\n'); r.close(); return b.toString(); }
+}
