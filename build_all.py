@@ -23,7 +23,13 @@ ZIPALIGN = os.path.join(BUILD_TOOLS, 'zipalign.exe')
 APKSIGNER = os.path.join(BUILD_TOOLS, 'apksigner.bat')
 
 SRC_APK = os.path.join(ROOT, 'dumps', '7.0.6', 'chaoxing-7.0.6-patched.apk')
+# 零smali版：manifest 的 android:name 换成 KsnBoot，dex 全用原包
 MANIFEST = os.path.join(ROOT, 'work', 'repack', 'AndroidManifest_ksn.xml')
+# smali 版：manifest 保持官方 AppApplication，只追加 KSN 组件声明；
+# 注入点全在回编后的 classes8/9/10/11 里
+MANIFEST_SMALI = os.path.join(ROOT, 'work', 'repack', 'AndroidManifest_smali.xml')
+PATCHED_DEX_DIR = os.path.join(ROOT, 'work', 'patched')
+SMALI_DEXES = ['classes8.dex', 'classes9.dex', 'classes10.dex', 'classes11.dex']
 APPJS = os.path.join(ROOT, 'KSNStudy', 'src', 'assets', 'app.js')
 LG_DEX = os.path.join(ROOT, 'work', 'lg', 'out', 'classes.dex')
 KS_DEX = os.path.join(ROOT, 'work', 'lg', 'out2', 'classes.dex')
@@ -76,17 +82,33 @@ def build_dex():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--skip-dex', action='store_true')
-    ap.add_argument('--out', default=os.path.join(ROOT, 'dist', '学习通-KSN-7.0.6.apk'))
+    ap.add_argument('--skip-dex', action='store_true', help='复用已编好的注入 dex')
+    ap.add_argument('--skip-smali', action='store_true',
+                    help='跳过 smali 回编（改了 Java 源码、没动 smali 时用）')
+    ap.add_argument('--zero-smali', action='store_true',
+                    help='走零smali版路线（manifest→KsnBoot，dex 用原包）')
+    ap.add_argument('--out', default=None)
     args = ap.parse_args()
 
-    for p in (SRC_APK, MANIFEST, APPJS, LG_DEX, KS_DEX):
+    if args.zero_smali:
+        manifest = MANIFEST
+        replace = []
+        out_default = os.path.join(ROOT, 'dist', '学习通-KSN-7.0.6-zerosmali.apk')
+        need = [SRC_APK, MANIFEST, APPJS, LG_DEX, KS_DEX]
+    else:
+        manifest = MANIFEST_SMALI
+        replace = [os.path.join(PATCHED_DEX_DIR, d) for d in SMALI_DEXES]
+        out_default = os.path.join(ROOT, 'dist', '学习通-KSN-7.0.6.apk')
+        need = [SRC_APK, MANIFEST_SMALI, APPJS, LG_DEX, KS_DEX] + replace
+    args.out = args.out or out_default
+
+    for p in need:
         if not os.path.exists(p):
             raise SystemExit('缺少输入: ' + p)
 
     if args.skip_dex:
         ksndex = os.path.join(WORK, 'out', 'classes.dex')
-        print('[0/3] 复用已有注入 dex: %s' % ksndex)
+        print('[0/6] 复用已有注入 dex: %s' % ksndex)
     else:
         ksndex = build_dex()
 
@@ -95,12 +117,16 @@ def main():
     unsigned = os.path.join(repack, 'build-unsigned.apk')
     aligned = os.path.join(repack, 'build-aligned.apk')
 
-    print('[4/6] 组装 APK')
-    run([sys.executable, os.path.join(ROOT, 'tools', 'build_apk.py'),
-         '--src', SRC_APK, '--out', unsigned,
-         '--ksndex', ksndex, '--manifest', MANIFEST, '--appjs', APPJS,
-         '--lgdex', LG_DEX, '--ksdex', KS_DEX,
-         '--so', 'arm64-v8a=' + GAUSS_ARM64, 'armeabi-v7a=' + GAUSS_V7A])
+    print('[4/6] 组装 APK  (%s)' % ('零smali版' if args.zero_smali else 'smali 版'))
+    cmd = [sys.executable, os.path.join(ROOT, 'tools', 'build_apk.py'),
+           '--src', SRC_APK, '--out', unsigned,
+           '--ksndex', ksndex, '--manifest', manifest, '--appjs', APPJS,
+           '--lgdex', LG_DEX, '--ksdex', KS_DEX,
+           '--so', 'arm64-v8a=' + GAUSS_ARM64, 'armeabi-v7a=' + GAUSS_V7A]
+    if replace:
+        # replace 里是 work/patched/classesN.dex，APK 里的条目名就是 classesN.dex
+        cmd += ['--replace'] + ['%s=%s' % (os.path.basename(p), p) for p in replace]
+    run(cmd)
 
     print('[5/6] zipalign')
     run([ZIPALIGN, '-f', '-p', '4', unsigned, aligned])
