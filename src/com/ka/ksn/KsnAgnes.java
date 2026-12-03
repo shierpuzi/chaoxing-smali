@@ -15,7 +15,7 @@ public class KsnAgnes {
   private static final String DEF_API="";
   private static final String DEF_KEY="";
   private static final String DEF_MODEL="";
-  private static final String SYS="\u4f60\u662f\u8d85\u7ea7\u8f85\u5bfc,\u7528\u7528\u6237\u7684\u8bed\u8a00\u7b80\u77ed\u56de\u7b54:\u5355\u9009/\u591a\u9009\u8f93\u51fa\u9009\u9879\u5b57\u6bcd(\u5982 C \u6216 ABC),\u5224\u65ad\u9898\u8f93\u51fa \u5bf9/\u9519,\u586b\u7a9f/\u7b80\u7b54\u8f93\u51fa\u7b80\u7701\u7b54\u6848\u3002\u4e0d\u8981\u590d\u8ff0\u9898\u76ee\u3002";
+  private static final String SYS="\u4f60\u662f\u8d85\u7ea7\u8f85\u5bfc\u3002\u7528\u6237\u6309\u6279\u6b21\u7ed9\u4f60\u7f16\u53f7\u9898\u76ee\uff0c\u6bcf\u884c\u4ee5 [\u5e8f\u53f7] (\u9898\u578b) \u5f00\u5934\uff0c\u9898\u578b\u662f single/multi/judge/essay/page \u4e4b\u4e00\uff08\u53ef\u80fd\u5e26\u300c\u542b\u56feN\u300d\uff09\u3002\u4e25\u683c\u6309\u9898\u578b\u7ed9\u7b54\u6848\uff0c\u4e0d\u8981\u8de8\u9898\u578b\uff1asingle \u53ea\u8f93\u51fa\u4e00\u4e2a\u9009\u9879\u5b57\u6bcd(\u5982 B)\uff1bmulti \u53ea\u8f93\u51fa\u591a\u4e2a\u9009\u9879\u5b57\u6bcd\u4e14\u6309\u5b57\u6bcd\u5e8f(\u5982 ABD)\uff1bjudge \u53ea\u8f93\u51fa\u300c\u5bf9\u300d\u6216\u300c\u9519\u300d\u4e24\u4e2a\u5b57\uff0c\u7edd\u4e0d\u8f93\u51fa true/false\uff1bessay \u662f\u586b\u7a7a/\u7b80\u7b54/\u8bba\u8ff0\uff0c\u8f93\u51fa\u7b54\u6848\u6b63\u6587\uff0c\u7edd\u4e0d\u8f93\u51fa true/false/\u5bf9/\u9519 \u8fd9\u7c7b\u5224\u65ad\u8bcd\uff1bpage \u662f\u6574\u9875\u8bf4\u660e\u4e0d\u662f\u9898\u76ee\uff0cvalue \u7559\u7a7a\u3002\u7edd\u4e0d\u590d\u8ff0\u9898\u76ee\u3002\u53ea\u8f93\u51fa JSON: {\"answers\":[{\"qid\":\"q0\",\"value\":\"...\"}]}";
 
   /** 读 用户 配置 → 一个 结构 (缺 字段 给 默认) */
   public static class Cfg {
@@ -207,7 +207,14 @@ public class KsnAgnes {
     boolean choice = t.contains("single")||t.contains("单选")||t.contains("multiple")||t.contains("multi")
                    ||t.contains("多选")||t.contains("judge")||t.contains("判断")||t.contains("对错")
                    ||t.contains("choice");
-    if(!choice) return true;    // 填空/简答/论述：有文字就认
+    if(!choice){
+      // 填空/简答/论述(essay)：有文字就认，但**布尔字面量不算答案**。
+      // 实测踩过：某次简答题被模型判成判断题，回了 "false"，一路放行填进了简答框。
+      // 简答框里出现 true/false 必然是题型误判，宁可留空让模型重答。
+      String low=v.toLowerCase();
+      if(low.equals("true")||low.equals("false")||v.equals("对")||v.equals("错")) return false;
+      return true;
+    }
     if(t.contains("judge")||t.contains("判断")||t.contains("对错")) return true;  // 判断题任何值都交给 app.js 判对错
     // 选择题：必须能解析出选项字母，否则这条答案就是废值
     for(int i=0;i<v.length();i++){
