@@ -247,36 +247,110 @@
       if(!answers.length){ return; }
       var byQid={}; answers.forEach(function(a){ if(a&&a.qid!=null) byQid[""+a.qid]=a; });
       // 学习通 作业/考试 单题 页: span[orichoice]="A/B/C/D" 是 选项 字母; 点 中 目标 字母 即 选中 (支持 多选 多 字母)
-      var cxC=Array.prototype.slice.call(document.querySelectorAll("span[orichoice]"));
-      if(cxC.length){
-        var vals=""; for(var qq=0;qq<answers.length;qq++){ var v0=(""+(answers[qq]&&answers[qq].value==null?"":answers[qq].value)); vals+=v0; }
-        var ch=vals.toUpperCase().replace(/[^A-Z]/g,"");
-        var clicked=false;
-        if(ch.length){
-          for(var c=0;c<cxC.length;c++){
-            var L=(cxC[c].getAttribute("orichoice")||"").toUpperCase();
-            if(L && ch.indexOf(L)>=0){ try{ cxC[c].click(); clicked=true; }catch(_){} }
+      // ============================================================
+      // BUGFIX（整份作业全选 A / 每题点同一组字母）—— 最关键的修复
+      // ------------------------------------------------------------
+      // 原实现把**整批**答案的 value 拼成一个字符串再取字母：
+      //     vals = "B" + "C" + "A" ...;  ch = vals.replace(/[^A-Z]/g, "")
+      // 于是 ch 成了「所有题的字母并集」，每道题都按这个并集去点 ——
+      // 结果是不管这题答案是啥，同一屏所有题都点同一组字母；
+      // 再叠加旧的盲选兜底，就表现成「全选 A，重跑多少轮还是 A」。
+      //
+      // 正确做法：按「当前屏这一题」取它自己那份答案。
+      //   · 一屏一题 → 用第一条（或按题号/题干定位）
+      //   · 多题同屏 → 每题的选项容器各取自己那份
+      // ============================================================
+      function _normText(t){
+        return (""+(t||"")).replace(/\s+/g,"").replace(/[（）()【】\[\]{}<>《》]/g,"").toLowerCase();
+      }
+      function _optionGroups(){
+        var groups=[];
+        var all=Array.prototype.slice.call(document.querySelectorAll("span[orichoice]"));
+        if(!all.length) return groups;
+        var byBox=[], seen=[];
+        for(var i=0;i<all.length;i++){
+          var el=all[i], box=null, hop=0, cur=el;
+          while(cur && hop<12){
+            var cn=(" "+(cur.className||"")+" ").toLowerCase();
+            if(/(questionli|timu|question-item|subject|q_item|que-item)/.test(cn)){ box=cur; break; }
+            cur=cur.parentNode; hop++;
+          }
+          if(!box) box=el.parentNode||el;
+          var at=seen.indexOf(box);
+          if(at<0){ seen.push(box); byBox.push({box:box, spans:[]}); at=byBox.length-1; }
+          byBox[at].spans.push(el);
+        }
+        for(var g=0;g<byBox.length;g++){
+          groups.push({box:byBox[g].box, spans:byBox[g].spans,
+                       stem:_normText(byBox[g].box.textContent).slice(0,400)});
+        }
+        return groups;
+      }
+      function _pickAnswerFor(group, groups, allAnswers, gIdx){
+        if(allAnswers.length===1) return allAnswers[0];
+        var stem=group.stem||"";
+        var best=null, bestSc=0;
+        for(var i=0;i<allAnswers.length;i++){
+          var qs=_normText(allAnswers[i]&&allAnswers[i].stem);
+          if(!qs || !stem) continue;
+          if(stem.indexOf(qs)>=0 || qs.indexOf(stem)>=0){
+            var sc=Math.min(qs.length, stem.length);
+            if(sc>bestSc){ bestSc=sc; best=allAnswers[i]; }
           }
         }
-        // BUGFIX: 模型/付费题库常返回选项**原文**(中文)，被 /[^A-Z]/g 过滤成空串 -> 一个都不点 -> 兜底又点 A (整份全A)。
-        // 字母匹配失败时按选项文字匹配。
-        if(!clicked){
-          var target=(""+vals).replace(/\s+/g,"").toLowerCase();
-          if(target.length){
-            var best=-1,bestLen=0;
-            for(var c2=0;c2<cxC.length;c2++){
-              var elx=cxC[c2];
-              var txt=(elx.textContent||"");
-              if(elx.parentNode) txt += " " + (elx.parentNode.textContent||"");
-              txt=txt.replace(/\s+/g,"").toLowerCase();
-              if(!txt) continue;
-              if(txt.indexOf(target)>=0){ best=c2; bestLen=999999; break; }
-              if(target.indexOf(txt)>=0 && txt.length>bestLen){ best=c2; bestLen=txt.length; }
+        if(best) return best;
+        if(groups.length===allAnswers.length) return allAnswers[gIdx]||null;
+        if(groups.length===1) return allAnswers[0];
+        return null;
+      }
+      function _lettersOf(ans){
+        return (""+(ans&&ans.value==null?"":ans.value)).toUpperCase().replace(/[^A-Z]/g,"");
+      }
+
+      var _groups=_optionGroups();
+      var _handled=false;
+
+      if(_groups.length){
+        for(var gi=0; gi<_groups.length; gi++){
+          var grp=_groups[gi];
+          var ans=_pickAnswerFor(grp, _groups, answers, gi);
+          if(!ans) continue;
+          var ch=_lettersOf(ans);
+          var clicked=false;
+          if(ch.length){
+            for(var c=0;c<grp.spans.length;c++){
+              var L=(grp.spans[c].getAttribute("orichoice")||"").toUpperCase();
+              if(L && ch.indexOf(L)>=0){ try{ grp.spans[c].click(); clicked=true; }catch(_){} }
             }
-            if(best>=0){ try{ cxC[best].click(); clicked=true; }catch(_){} }
           }
+          // 字母没匹配上 → 按选项文字匹配（模型/题库常返回中文原文）
+          if(!clicked){
+            var target=_normText(ans&&ans.value);
+            if(target.length){
+              var bi=-1, bl=0, exact=false;
+              for(var c2=0;c2<grp.spans.length;c2++){
+                var elx=grp.spans[c2];
+                // 只取**这个选项自身**的文本。
+                // 早先把 parentNode.textContent 也拼进来，而父容器是整道题
+                // （含全部选项文字），于是每个 span 都"包含"目标文本，
+                // 第一个 span 就命中 → 又变成永远点 A。这里必须排除容器文本。
+                var txt=_normText(elx.textContent||"");
+                if(!txt) continue;
+                if(txt===target){ bi=c2; exact=true; break; }        // 完全相等最优先
+                if(txt.indexOf(target)>=0){ if(!exact){ bi=c2; bl=999999; } }
+                else if(target.indexOf(txt)>=0 && txt.length>bl && !exact){ bi=c2; bl=txt.length; }
+              }
+              if(bi>=0){ try{ grp.spans[bi].click(); clicked=true; }catch(_){} }
+            }
+          }
+          if(clicked) _handled=true;
         }
-      } else {
+        // 选项处理过了就直接结束，绝不再掉进「填空」分支去乱填输入框
+        if(_handled) return;
+      }
+
+      if(!_groups.length){
+
         // 填空/简答: 无 选项 → 找 输入 框 填入 AI 答案
         var fv=""; for(var fxx=0;fxx<answers.length;fxx++){ fv+=" "+(answers[fxx]&&answers[fxx].value==null?"":answers[fxx].value); }
         fv=fv.trim().replace(/^[A-Z]{1,3}[\s、,，.]*|^[0-9]+[\s、,，.]/,""); // 去 可能 的 题号/字母 前缀
