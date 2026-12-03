@@ -289,7 +289,7 @@ adb shell pidof com.chaoxing.mobile       # 隔 12 秒再看，pid 不变
 
 登录态 / 真实作业页（用户提供）：
 ```
-https://mooc1.chaoxing.com/mooc-ans/mooc2/work/view?courseId=<课程>&classId=<班级>&cpi=<用户>&workId=<作业>&answerId=<答卷>&enc=<token>
+https://mooc1.chaoxing.com/mooc-ans/mooc2/work/view?courseId=<课程>&classId=<班级>&cpi=<用户>&workId=<作业>&enc=<token>
 ```
 打开后是 `WebAppCommonViewer`，可用来验注入。注意 `am start -a VIEW -p com.chaoxing.mobile`
 会 `unable to resolve`（manifest 没这个过滤器），要在 App 内导航进去。
@@ -364,7 +364,7 @@ Application 注入的好处是**天然只有一个进程级入口**，不会像 
 
 ---
 
-## 9. 真机实测记录（<真机机型> / Android 16，2026-12-03）
+## 9. 真机实测记录（Android 16 真机，2026-12-03）
 
 装包：`adb -s <真机序列号> install -r -g -t dist\学习通-KSN-7.0.6.apk` → `Success`（同签名覆盖，登录态保留）
 

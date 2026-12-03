@@ -17,3 +17,9 @@
 # Python 缓存
 __pycache__/
 *.pyc
+
+# 脱敏脚本本身含敏感串，只在本地用，不入库
+/tools/redact.py
+
+# 真机截图/UI dump 含真实账号、课程、界面信息，不入库
+/tests/evidence/
