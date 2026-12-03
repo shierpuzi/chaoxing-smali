@@ -140,6 +140,7 @@ public class KsnAgnes {
     // 题 块 [idx] → 答案槽 位. app.js 的 scan() 让 idx 从 0 连 续, 而 __ksnAutoFill 用 "q"+位置 取答案,
     // 所以 槽 位 就 是 题 块 序 号; 万一 索引 跳 号/不 从 0 起, 回 退 成 按 出 现 顺 序 (老实 按 位置 交)。
     String[] tikuVals=new String[blocks.length];
+    String[] stems=new String[blocks.length];   // 题干预留: 前端按题干把答案对齐到具体那一道题
     int[] idxs=new int[blocks.length];
     boolean contiguous=true;
     int hits=0;
@@ -153,6 +154,7 @@ public class KsnAgnes {
       if(idxs[i]!=i) contiguous=false;
       String type=m.group(2)==null?"":m.group(2).trim();
       String body=m.group(3)==null?"":m.group(3);
+      stems[i]=body==null?"":body;
       KsnTiku.Q q=KsnTiku.parseBlock(type, body);
       KsnTiku.Hit h=KsnTiku.lookup(ctx, x, q, freeOk);
       if(i==0) freeOk=KsnTiku.freeReachable();   // 第 一 题 判 断 免 费 库 还 通 不 通
@@ -183,7 +185,7 @@ public class KsnAgnes {
       return buildAnswersJson(merged);
     }
     Log.i("KSN-AGNES","题 库 全 命 中 "+blocks.length+" 题, 跳 过 模 型");
-    return buildAnswersJson(tikuVals);
+    return buildAnswersJson(tikuVals, stems);
   }
   private static int indexOf(int[] arr,int v,int def){
     for(int i=0;i<arr.length;i++) if(arr[i]==v) return i;
@@ -257,9 +259,24 @@ public class KsnAgnes {
   }
   /** 按 pos 拼 {"answers":[{"qid":"q0","value":..},..]} (空=该题留白) */
   private static String buildAnswersJson(String[] vals){
+    return buildAnswersJson(vals, null);
+  }
+  /** 带题干的版本。前端 __ksnAutoFill 收到整批答案时，靠 stem 把每条答案
+   *  对齐到页面上具体那一道题——不带 stem 只能按下标猜，一屏多题时会错位。 */
+  private static String buildAnswersJson(String[] vals, String[] stems){
     try{
       JSONArray a=new JSONArray();
-      for(int i=0;i<vals.length;i++){ JSONObject q=new JSONObject(); q.put("qid","q"+i); q.put("value", vals[i]==null?"":vals[i]); a.put(q); }
+      for(int i=0;i<vals.length;i++){
+        JSONObject q=new JSONObject();
+        q.put("qid","q"+i);
+        q.put("value", vals[i]==null?"":vals[i]);
+        if(stems!=null && i<stems.length && stems[i]!=null && stems[i].length()>0){
+          String st=stems[i];
+          if(st.length()>300) st=st.substring(0,300);   // 题干只用于对齐，不必全带上
+          q.put("stem", st);
+        }
+        a.put(q);
+      }
       JSONObject o=new JSONObject(); o.put("answers", a); return o.toString();
     }catch(Throwable t){ return "{\"answers\":[]}"; }
   }
