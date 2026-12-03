@@ -1,14 +1,14 @@
-# 原仓库 BUG 档案 · 改 smali 前必读
+# 上游 KSNStudy 的 17 个实测缺陷
 
-> 这份档案记录**原仓库（KSNStudy）本身就有、或者一碰真机就暴露**的缺陷。
-> 全部经真机实测复现，不是推测。每条都给了：症状 → 根因 → 修法 → 现状。
+> 这份档案记录上游 KSN 框架（KSNStudy）**自身就有、或者一碰真机就暴露**的缺陷。
+> 全部经学习通 7.0.6 真机实测复现，不是推测。每条按「症状 → 根因 → 修法」展开，部分附回归用例。
 >
-> **为什么必须先读**：这些 bug 里的绝大多数字段/选择器都是「看起来能跑、真机上全废」的类型。
-> 你要是照着原仓库的写法去插 smali，会把这些 bug 一并继承下来，
-> 然后花大量时间怀疑「是不是我的注入点错了」——实际上注入点是对的，是逻辑本身坏了。
+> 它的价值在于：这些缺陷涉及的绝大多数字段与选择器都属于「看起来能跑、真机上全废」的类型。
+> 照搬上游写法去插 smali，这些坑会原样继承下来，而排查方向很容易被误导到注入点上
+> —— 实际上注入点是对的，是逻辑本身坏了。
 >
-> 本工作区的 `KSNStudy` 已经**包含全部修复**（git log 里 `fix(...)` 那几笔），
-> 你改 smali 时直接用就行，**不要退回原仓库版本**。
+> 本仓库的 `KSNStudy/` 是**已包含全部修复**的版本（见 git log 里的 `fix(...)` 提交），
+> 可与上游原版代码直接对照；移植时以各条给出的修法为准，上游写法只作对照。
 
 ---
 
@@ -128,8 +128,8 @@ DIV.wid750.singleQuesId            ← 整题容器
   （TAG `scandom`，含 `orichoice` 祖先链、各候选选择器命中数、body 子节点 class 概览）
 - 兜底：没有容器 class 时，从第一个 `orichoice` 往上找共同祖先
 
-> 💡 这个 `scandom` 诊断非常有用。以后遇到「选择器不匹配」，
-> 先看 logcat 里的 `scandom`，里面直接给出了真实结构和祖先链。
+> 💡 这个 `scandom` 诊断非常有用。再遇到「选择器不匹配」时，
+> logcat 里的 `scandom` 直接给出了真实结构和祖先链。
 
 ---
 
@@ -290,8 +290,8 @@ DIV.wid750.singleQuesId            ← 整题容器
 
 ## B14 · 分发器每次 resume 都调用 → 循环堆叠（零smali版特有）
 
-> 只影响「零 smali 改动」方案。你走 smali 版、在 `onCreate` 插调用点的话**天然没有这个问题**。
-> 但如果你的注入点选在 `onResume`，就会踩到。
+> 只影响「零 smali 改动」方案。采用 smali 版、在 `onCreate` 插调用点时**天然没有这个问题**。
+> 但注入点若选在 `onResume`，就会踩到。
 
 **症状**：进页面几次后越来越卡，`INJECT start` 日志刷很多条。
 
@@ -344,8 +344,9 @@ if (tabBar == null) return false;              // ③ 建不出来 → 原生已
 1. **顺序反转**：建成功才隐藏原生底栏，失败就原样保留（纯降级）
 2. 把库补回来：液态玻璃是开源库 `QWEA0/Liquid-Glass-Android`，
    JitPack 有 AAR（`com.github.QWEA0:liquidglass:2.0.11`）。
-   本工作区 `work/lg/` 已备好：`out/classes.dex`（lg.dex）、
-   `out2/classes.dex`（ks-stdlib.dex）、`aar/jni/*/libnativegauss.so`
+   该库不进仓库，构建时需自行从 JitPack 下载 AAR 并解包，取得其中的
+   `classes.dex`（即 `lg.dex`）、`ks-stdlib.dex` 以及
+   `jni/<abi>/libnativegauss.so`。
 3. 加 `navBarHeight()`：底栏 `bottomMargin` 按系统导航条真实高度抬起，
    否则真机手势条会压住
 
@@ -374,7 +375,7 @@ DIV.wid750.singleQuesId                      ← 题目容器
 | App 入口 | `com.chaoxing.mobile.AppApplication` |
 
 > `com.chaoxing.study.account.LoginActivity` **在 7.0.6 里不存在**（qcxs 文档写的类名对这版无效）。
-> 要做自动重登，先自己定位真实登录页类名。
+> 要做自动重登，需自行定位真实的登录页类名。
 
 ---
 
@@ -414,5 +415,5 @@ python tests/test_tiku.py            # 期望 18/18
 python tests/probe_paid_source.py
 ```
 
-> `autofill_test.js` 的做法值得学：**不是模拟逻辑，是把 `app.js` 里的源码抠出来直接跑**。
-> 这样改完 JS 立刻能验证，不用每次装 APK 上真机。加新功能时建议照抄这个模式。
+> `autofill_test.js` 的做法值得借鉴：**不是模拟逻辑，是把 `app.js` 里的源码抠出来直接跑**。
+> 这样改完 JS 立刻就能验证，不必每次装 APK 上真机；新增功能时也可沿用这个模式。
