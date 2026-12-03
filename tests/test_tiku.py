@@ -13,11 +13,17 @@
 Java 侧 _norm / similarity / matchOptions 的语义在这里 1:1 复刻。
 """
 import json
+import os
 import sys
 import unicodedata
 import urllib.request
 
-PAID_KEY = 'QBKAVV8MG1GN0H2P11W4YWMJEH59A'
+# 卡密只能从环境变量读，绝不写进仓库：
+#   Windows:  $env:TIKUHAI_KEYS='卡1,卡2' ; python tests\test_tiku.py
+#   Linux:    TIKUHAI_KEYS='卡1,卡2' python tests/test_tiku.py
+# 没设就跳过所有需要付费库的用例（免费库与纯算法用例仍会跑）。
+PAID_KEYS = [k.strip() for k in os.environ.get('TIKUHAI_KEYS', '').split(',') if k.strip()]
+PAID_KEY = PAID_KEYS[0] if PAID_KEYS else ''
 PAID_BASE = 'https://search.tikuhai.com/api/open/v1/'
 FREE = 'https://cx.icodef.com/wyn-nb?v=4'
 
@@ -139,6 +145,8 @@ def free_call(stem):
 
 
 def paid_call(path, payload):
+    if not PAID_KEY:
+        raise RuntimeError('TIKUHAI_KEYS 未设置（付费库用例已跳过）')
     req = urllib.request.Request(PAID_BASE + path,
                                  data=json.dumps(payload, ensure_ascii=False).encode(),
                                  method='POST',
@@ -195,22 +203,28 @@ def main():
         check('免费库答案映射到字母', letter == 'B', 'vals=%s → %s' % (vals, letter))
 
     print('\n=== 3) 付费库 authoritative 命中 ===')
-    r = paid_call('search/exact', {'stem': '中国现存最早的一部完整的农书是',
-                                   'options': ['《齐民要术》', '《农政全书》', '《天工开物》', '《本草纲目》'],
-                                   'type': 'single_choice'})
-    d = r.get('data') or {}
-    ai = d.get('ai_generated')
-    check('题库收录题 ai_generated=False', ai is False, 'ai=%s' % ai)
-    if d.get('items'):
-        vals = d['items'][0]['answer']['values']
-        opts2 = [{'L': 'A', 'T': '《齐民要术》'}, {'L': 'B', 'T': '《农政全书》'},
-                 {'L': 'C', 'T': '《天工开物》'}, {'L': 'D', 'T': '《本草纲目》'}]
-        letter = match_options(vals, opts2)
-        check('题库原文 → 选项字母', letter == 'A', 'vals=%s → %s' % (vals, letter))
+    if not PAID_KEY:
+        print('  跳过（未设置 TIKUHAI_KEYS）')
+    else:
+        r = paid_call('search/exact', {'stem': '中国现存最早的一部完整的农书是',
+                                       'options': ['《齐民要术》', '《农政全书》', '《天工开物》', '《本草纲目》'],
+                                       'type': 'single_choice'})
+        d = r.get('data') or {}
+        ai = d.get('ai_generated')
+        check('题库收录题 ai_generated=False', ai is False, 'ai=%s' % ai)
+        if d.get('items'):
+            vals = d['items'][0]['answer']['values']
+            opts2 = [{'L': 'A', 'T': '《齐民要术》'}, {'L': 'B', 'T': '《农政全书》'},
+                     {'L': 'C', 'T': '《天工开物》'}, {'L': 'D', 'T': '《本草纲目》'}]
+            letter = match_options(vals, opts2)
+            check('题库原文 → 选项字母', letter == 'A', 'vals=%s → %s' % (vals, letter))
 
     print('\n=== 4) ai_generated=true 必须拒收 ===')
-    vals, why = paid_solve('1949年中华人民共和国成立', ['对', '错'], 'true_false')
-    check('AI 答案被拒收', vals is None and why == 'rejected_ai', why)
+    if not PAID_KEY:
+        print('  跳过（未设置 TIKUHAI_KEYS）')
+    else:
+        vals, why = paid_solve('1949年中华人民共和国成立', ['对', '错'], 'true_false')
+        check('AI 答案被拒收', vals is None and why == 'rejected_ai', why)
 
     print('\n=== 5) 答案对不上选项 → 宁可不选 ===')
     # 题库说答案是「积分图」，但选项里没有类似内容 → 必须 None
@@ -231,8 +245,11 @@ def main():
           match_options(['甲项', '丙项'], [{'L': 'A', 'T': '甲项'}, {'L': 'B', 'T': '乙项'}, {'L': 'C', 'T': '丙项'}]) == 'AC')
 
     print('\n=== 7) 未收录题 → 不返回假答案 ===')
-    vals, why = paid_solve('一定不存在的题目ZZZQQQ99999', ['A', 'B'], 'single_choice')
-    check('未收录返回 miss', vals is None and why == 'miss', why)
+    if not PAID_KEY:
+        print('  跳过（未设置 TIKUHAI_KEYS）')
+    else:
+        vals, why = paid_solve('一定不存在的题目ZZZQQQ99999', ['A', 'B'], 'single_choice')
+        check('未收录返回 miss', vals is None and why == 'miss', why)
 
     print('\n' + '=' * 50)
     print('通过 %d / %d' % (len(PASS), len(PASS) + len(FAIL)))

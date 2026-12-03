@@ -272,7 +272,7 @@ adb：`G:\Program Files\REA\arm64-root-emulator\platform-tools\adb.exe`
 
 | 设备 | 说明 |
 | --- | --- |
-| `d261e252` | 真机 RMX3888 / Android 16，已登录真实学习通账号。**卸载会丢登录态** |
+| `<真机序列号>` | 真机 <真机机型> / Android 16，已登录真实学习通账号。**卸载会丢登录态** |
 | `emulator-5554` | arm64 Android 8.1，已 root（`adb root` 可用），可随便卸载重装 |
 
 装包：`adb -s <serial> install -r -g -t dist\学习通-KSN-7.0.6.apk`
@@ -289,7 +289,7 @@ adb shell pidof com.chaoxing.mobile       # 隔 12 秒再看，pid 不变
 
 登录态 / 真实作业页（用户提供）：
 ```
-https://mooc1.chaoxing.com/mooc-ans/mooc2/work/view?courseId=266173993&classId=153839542&cpi=421188900&workId=58645037&answerId=57329391&enc=52d2f5771b41908d3f74fd7d6fab5228
+https://mooc1.chaoxing.com/mooc-ans/mooc2/work/view?courseId=<课程>&classId=<班级>&cpi=<用户>&workId=<作业>&enc=52d2f5771b41908d3f74fd7d6fab5228
 ```
 打开后是 `WebAppCommonViewer`，可用来验注入。注意 `am start -a VIEW -p com.chaoxing.mobile`
 会 `unable to resolve`（manifest 没这个过滤器），要在 App 内导航进去。
@@ -364,9 +364,9 @@ Application 注入的好处是**天然只有一个进程级入口**，不会像 
 
 ---
 
-## 9. 真机实测记录（RMX3888 / Android 16，2026-12-03）
+## 9. 真机实测记录（Android 16 真机，2026-12-03）
 
-装包：`adb -s d261e252 install -r -g -t dist\学习通-KSN-7.0.6.apk` → `Success`（同签名覆盖，登录态保留）
+装包：`adb -s <真机序列号> install -r -g -t dist\学习通-KSN-7.0.6.apk` → `Success`（同签名覆盖，登录态保留）
 
 ### 9.1 验收四条 —— 全过
 

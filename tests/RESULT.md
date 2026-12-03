@@ -15,7 +15,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| 真机 | `d261e252` RMX3888 / Android 16 / 1264×2780 @560dpi |
+| 真机 | `<真机序列号>` <真机机型> / Android 16 / 1264×2780 @560dpi |
 | 模拟器 | `emulator-5554` arm64 Android 8.1（可 root，用于破坏性测试） |
 | APK SHA256（修复前基线） | `2841A41A9B35D9F9EA9184BCA52BCACD2D18E87CFC1B04449A9D0F4DD2B6AC55` |
 | APK SHA256（修复后交付） | `1973E6D21900CBE42D1D0A6B2CE768AE2D88C6F72707A434F66A2DE879B86CBF` |
