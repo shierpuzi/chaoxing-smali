@@ -6,6 +6,7 @@ import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import java.io.BufferedWriter;
@@ -27,6 +28,16 @@ public class KsnInject {
   public static void forget(android.app.Activity a){
     if(a==null) return;
     try{ sStartedActivities.remove(a); }catch(Throwable t){}
+    // 标题控件与 Activity 同生命周期，一并清掉缓存，避免长期持引用泄漏
+    try{
+      View root=a.getWindow()!=null?a.getWindow().getDecorView():null;
+      if(root!=null){
+        synchronized(sTitleCache){ sTitleCache.remove(root); }
+        synchronized(sPausedRoots){ sPausedRoots.remove(root); }
+        View title=findTitleIn(root);
+        if(title!=null) synchronized(sTitled){ sTitled.remove(title); }
+      }
+    }catch(Throwable t){}
   }
 
   public static void start(final Context ctx){
@@ -66,18 +77,130 @@ public class KsnInject {
                 processWebView(wv, ctx, boot, n);
               } else { if(n<4) Log.i(TAG,"INJECT wv url non-http ="+u); }
             } else { if(n<4) Log.i(TAG,"INJECT no webview yet (root childCount="+((android.view.ViewGroup)root).getChildCount()+")"); }
+            hookTitleDoubleTap(root);
+            // 每个 tick 都推真实状态（不只是暂停时）。
+            // app.js 现在的默认值是「暂停」，靠这里放行；换页/刷新后新 WebView 也是靠它恢复。
+            pushPausedToAll(root, !isPaused(root), true);
           } else { if(n<4) Log.i(TAG,"INJECT root null"); }
         }catch(Throwable t){ Log.i(TAG,"INJECT err "+t); }
         n++;
-        if(n<600) h.postDelayed(this,1500);   // 1.5s 循 环 (≈15 分 钟)
+        // 不再设 600 次上限：app.js 的 ksnOn 默认是「暂停」，靠这个循环放行。
+        // 循环一停就等于把答题一起停了（原来 15 分钟就停，实测暂停态也会一起失效）。
+        // 代价是每 1.5s 一次遍历，很轻；Activity 销毁时 forget() 会释放。
+        h.postDelayed(this,1500);   // 1.5s 循 环
       }
     };
-    h.postDelayed(r,2000);   // 2000ms 首 次 (120 原 样)
-    // 暂 停/继 续 按 钮 + 隐 蔽 白 点 已 删 (无 实 效 且 有 被 发 现 风 险); KSN 恒 开 (ksnOn=true), 后 台 自 动 作 答 走 监 测 服 务 + 后 台 自 动 开 关.
+    h.postDelayed(r,2000);   // 2000ms 首 次
   }
   /** 隐蔽 白 开关 (答题/考试 界面 右上 角 一 小 白 点): 点 一下 暂停/恢复 自动 答题. 视觉 尽量 淡 到 不 易 被 发现. */  public static boolean ksnOn=true;
   public static Context appCtx;   // app 级 兜 底 上 下 文 (KsnBridge 的 mCtx 偶 为 null 时 用 它 读 配 置/发 通 知)
   public static android.app.Activity curActivity;   // 最 近 活 动 Activity (自 动 重 登 用)
+
+  // ================= 标题双击 暂停/继续 =================
+  // 作业/考试页的标题（如「作业2 基于模型的协同过滤」）是原生 WebToolbar 的
+  // getTitleView()，不在 WebView 里，所以只能从原生侧挂手势。
+  // 双击切换 app.js 里那个总开关 __KSN_SET，并用 Toast 报当前状态。
+  // 用双击而不是按钮：标题栏是学通自己的，双击不改外观、不占位。
+  // 暂停态按 Activity 记，不能用单个静态布尔：多个作业页/考试页同时存在时，
+  // 一处暂停会串到另一处（实测状态错乱）。键是当前 Activity 的 DecorView。
+  private static final java.util.Set<View> sPausedRoots=
+      java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<View,Boolean>());
+  private static boolean isPaused(View root){ synchronized(sPausedRoots){ return sPausedRoots.contains(root); } }
+  private static void setPaused(View root, boolean v){
+    synchronized(sPausedRoots){ if(v) sPausedRoots.add(root); else sPausedRoots.remove(root); }
+  }
+  private static final java.util.Set<View> sTitled=
+      java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<View,Boolean>());
+
+  /** 在窗口根里找 WebToolbar 的标题控件（只读；找不到返回 null）。
+   *  shortcut: 每个 Activity 只扫一次就记住结果。学通的 WebToolbar 是页面级常驻的，
+   *  不会在同一个 Activity 里换掉；真需要换（如动态改标题栏）时再改成按需重扫。 */
+  private static View findTitleIn(View v){
+    if(v==null) return null;
+    synchronized(sTitleCache){
+      if(sTitleCache.containsKey(v)) return sTitleCache.get(v);
+    }
+    View found=_findTitleIn(v);
+    synchronized(sTitleCache){ sTitleCache.put(v, found); }
+    return found;
+  }
+  private static final java.util.Map<View,View> sTitleCache=
+      new java.util.IdentityHashMap<View,View>();
+
+  private static View _findTitleIn(View v){
+    if(v==null) return null;
+    if(v.getClass().getName().endsWith("WebToolbar")){
+      try{
+        Object tv=v.getClass().getMethod("getTitleView").invoke(v);
+        if(tv instanceof View) return (View)tv;
+      }catch(Throwable t){}
+    }
+    if(v instanceof ViewGroup){
+      ViewGroup g=(ViewGroup)v;
+      for(int i=0;i<g.getChildCount();i++){ View r=_findTitleIn(g.getChildAt(i)); if(r!=null) return r; }
+    }
+    return null;
+  }
+
+  /** 给标题挂「双击暂停/继续」。注入循环每 1.5s 会重复调，必须幂等。 */
+  private static void hookTitleDoubleTap(View root){
+    final View title=findTitleIn(root);
+    if(title==null) return;
+    // 幂等：同一个标题控件只挂一次手势。注入循环每 1.5s 都会进来，
+    // 用 IdentityHashMap 记住挂过的控件，否则会不停叠 OnTouchListener。
+    synchronized(sTitled){ if(!sTitled.add(title)) return; }
+    try{
+      final android.content.Context ctx=title.getContext();
+      final android.view.GestureDetector gd=new android.view.GestureDetector(ctx,
+          new android.view.GestureDetector.SimpleOnGestureListener(){
+            @Override public boolean onDown(android.view.MotionEvent e){ return true; }  // 必须 true，否则收不到后续事件
+            @Override public boolean onDoubleTap(android.view.MotionEvent e){ togglePause(root, title, ctx); return true; }
+          });
+      title.setOnTouchListener(new View.OnTouchListener(){
+        @Override public boolean onTouch(View v, android.view.MotionEvent ev){
+          return gd.onTouchEvent(ev);   // 只消费双击，单击仍交给原控件
+        }
+      });
+      Log.i(TAG,"标题双击已挂: "+title.getClass().getName());
+      // 页面刷新后 app.js 的 ksnOn 会重置成 true，这里把原生侧的暂停态补推回去
+      if(isPaused(root)) syncPaused(root, title);
+    }catch(Throwable t){ Log.w(TAG,"hookTitleDoubleTap: "+t); }
+  }
+
+  /** 把暂停态推给**所有** WebView。
+   *  不能用 find()：学通把 WebView 池化，树里可能有多个，find 只返回第一个，
+   *  而正在答题的那个往往不是它 —— 实测漏推过一次（原生日志打了、页面照答）。
+   *  quiet=true 时成功不打日志（1.5s 循环里用，避免刷屏）。 */
+  private static void pushPausedToAll(View root, boolean on){
+    pushPausedToAll(root, on, false);
+  }
+  private static void pushPausedToAll(View root, boolean on, boolean quiet){
+    try{
+      final java.util.List<WebView> all=findAll(root);
+      final String js="try{window.__KSN_SET&&window.__KSN_SET("+on+");}catch(e){}";
+      for(int i=0;i<all.size();i++){
+        try{ all.get(i).evaluateJavascript(js, null); }catch(Throwable t){}
+      }
+      if(!quiet) Log.i(TAG,"推送暂停态 "+on+" → "+all.size()+" 个 WebView");
+    }catch(Throwable t){ Log.w(TAG,"pushPausedToAll: "+t); }
+  }
+
+  /** 把原生侧暂停态同步给页面（挂手势时补推一次）。 */
+  private static void syncPaused(View root, View title){
+    try{ pushPausedToAll(root, !isPaused(root)); }catch(Throwable t){}
+  }
+
+  /** 切一次暂停/继续，并把状态推给当前 WebView 的 app.js。 */
+  private static void togglePause(View root, View title, android.content.Context ctx){
+    final boolean on=isPaused(root);      // 原来是暂停 → 这次变继续
+    setPaused(root, !on);
+    final String msg=on?"继续":"暂停";
+    try{ Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show(); }catch(Throwable t){}
+    Log.i(TAG,"标题双击 → "+(on?"继续":"暂停"));
+    // 必须推给所有 WebView（池化），见 pushPausedToAll 注释
+    try{ pushPausedToAll(((View)title.getRootView()), on); }catch(Throwable t){}
+  }
+
   private static boolean reloginTried=false;
   private static boolean sReloginLogged=false;   // 登录页命中日志只打一次 (诊断用)
   /** 被 踢 到 登 录 页 时 自 动 填 账 号/密 码 + 点 登 录 (设 置 里 预 填, 只 存 本 地 ksn_user.json).

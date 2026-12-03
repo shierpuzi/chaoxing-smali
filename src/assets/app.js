@@ -289,9 +289,22 @@
   // 面板开关: 自动答题 按 考试/作业/随堂 分科; 自动交; 切屏脱敏
   function autoGate(type){ if(!CFG || !CFG.auto) return true; return !!CFG.auto[type]; }
   function focusPinOn(){ return !CFG || CFG.focusPin!==false; }
-  // ---------- 隐蔽 白 开关: native 侧 小 白 点 触发 __KSN_SET(true/false) → 开/暂停 全部 自动 答题 ----------
-  var ksnOn=true;
-  window.__KSN_SET=function(b){ ksnOn=!!b; setMsg("ksn "+(ksnOn?"on":"paused")); };
+  // ---------- 总开关: 原生侧「双击标题」触发 __KSN_SET(true/false) → 继续/暂停 全部自动答题 ----------
+  // ksnOn=false 时 doScan/doAI/homePagerTick/ksnSubmit 全部早退，不会再发请求、不会翻页、不会交卷。
+  //
+  // 默认值是 false（**等原生放行**），不是 true。原因：学通换题/翻页/开答题卡都会换
+  // WebView，本脚本会重新跑一遍；如果默认 true，那么「暂停中手动换题」的新页面
+  // 会先自己答一轮再收到暂停指令 → 暂停形同虚设（实测踩过）。
+  // 现在默认关着，原生侧每个 tick 都会推一次真实状态，最多晚 1.5s 才开始答。
+  var ksnOn=false;
+  window.__KSN_SET=function(b){
+    ksnOn=!!b;
+    setMsg("ksn "+(ksnOn?"on":"paused"));
+    try{ window.__ksnPaused=!ksnOn; }catch(_){}
+    return ksnOn;
+  };
+  // 原生侧读当前状态用（比如重建页面后想恢复一致）
+  window.__KSN_GET=function(){ return ksnOn; };
   // ---------- 会 话 上 下 文 (仅 「连 贯 上 下 文」开 时 使 用; 默 认 独 立 不 带). 换 一 份 作 业/考 试 或 交 卷 后 自 动 清 空, 不 影 响 下 一 次 ----------
   var ksnSession={id:"",qa:[]};
   function ksnSessionId(){ var m=(location.href||"").match(/workAnswerId=\d+|examId=\d+|taskid=\d+|courseId=\d+/); return m?m[0]:location.pathname; }
