@@ -713,12 +713,18 @@ public class KsnSettingsActivity extends Activity {
             startActivityForResult(i, REQ_CAM);
         }catch(Throwable t){ Toast.makeText(this,"打开 相机 失败 "+t,Toast.LENGTH_LONG).show(); }
     }
-    /** 复用 学习通 自带 的 FileProvider (authority com.chaoxing.mobile.appFileProvider, paths 含 root-path), 反射 调 androidx FileProvider. */
+    /** FileProvider authority：正常是 <包名>.appFileProvider。共存版包名会变（如 .ksn），
+     *  所以按当前包名推导，不写死，两种包名都对。 */
+    static String fileProviderAuthority(android.content.Context c){
+        try{ if(c!=null && c.getPackageName()!=null) return c.getPackageName()+".appFileProvider"; }catch(Throwable t){}
+        return "com.chaoxing.mobile.appFileProvider";
+    }
+    /** 复用 学习通 自带 的 FileProvider (paths 含 root-path), 反射 调 androidx FileProvider. */
     private android.net.Uri camUri(java.io.File f){
         try{
             Class<?> c=Class.forName("androidx.core.content.FileProvider");
             java.lang.reflect.Method m=c.getMethod("getUriForFile", android.content.Context.class, String.class, java.io.File.class);
-            return (android.net.Uri) m.invoke(null, this, "com.chaoxing.mobile.appFileProvider", f);
+            return (android.net.Uri) m.invoke(null, this, fileProviderAuthority(this), f);
         }catch(Throwable t){ return android.net.Uri.fromFile(f); }
     }
     @Override protected void onActivityResult(int r,int c,android.content.Intent d){

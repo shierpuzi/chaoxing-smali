@@ -639,13 +639,13 @@ public class KsnUpdater {
         try{
             Class<?> c=Class.forName("androidx.core.content.FileProvider");
             java.lang.reflect.Method m=c.getMethod("getUriForFile", Context.class, String.class, File.class);
-            Object uriObj=m.invoke(null, ctx, "com.chaoxing.mobile.appFileProvider", share);   // 返 回 android.net.Uri, 不 能 强 转 String
+            Object uriObj=m.invoke(null, ctx, KsnSettingsActivity.fileProviderAuthority(ctx), share);   // 返 回 android.net.Uri, 不 能 强 转 String
             String uri=(uriObj==null)?"":String.valueOf(uriObj);
             Log.i(TAG,"installUri FileProvider → "+uri);
             if(uri!=null&&uri.startsWith("content://")) return uri;
         }catch(Throwable t){ Log.w(TAG,"installUri FileProvider 挂: "+t); }
         // 备 选: 手 工 构 造 root-path 的 content URI (跟 FileProvider 一 致, 根 / 下 的 相 对 路 径)
-        try{ return "content://com.chaoxing.mobile.appFileProvider/"+share.getAbsolutePath().substring(1); }catch(Throwable t){}
+        try{ return "content://"+KsnSettingsActivity.fileProviderAuthority(ctx)+"/"+share.getAbsolutePath().substring(1); }catch(Throwable t){}
         return "file://"+share.getAbsolutePath();
     }
     private static boolean safeHost(String url){

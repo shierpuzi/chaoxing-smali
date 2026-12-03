@@ -40,6 +40,20 @@ public class KsnConfig {
         }catch(Throwable t){ Log.i("KSN","seed err "+t); }
     }
 
+    /** 标记「首启引导已完成」。
+     *  本融合版按需求去掉了 KsnOnboard 引导页，启动时直接置位，
+     *  这样任何残留路径（KsnUpdater.isOnboarded / 旧调用点）都不会再把它弹出来。 */
+    public static void markOnboarded(Context c){
+        try{
+            String cur=load(c);
+            org.json.JSONObject o=(cur!=null&&cur.length()>2)?new org.json.JSONObject(cur):new org.json.JSONObject();
+            if(o.optBoolean("ksn_onboarded", false)) return;   // 已是 true，不重复写盘
+            o.put("ksn_onboarded", true);
+            save(c, o.toString());
+            Log.i("KSN","markOnboarded: 引导页已跳过(置 ksn_onboarded=true)");
+        }catch(Throwable t){ Log.w("KSN","markOnboarded err "+t); }
+    }
+
     /** 自动答题引擎 dump 尾部 (ksn_dump.jsonl 最后 n 行) */
     public static String dumpTail(Context c, int n){
         try{

@@ -130,15 +130,20 @@ public class KsnAttach {
             for(int i=0;i<tabs.size();i++){ shownIdx.add(i); }
             android.util.Log.i("KSN","doAttach: native="+labels+" shown="+shownIdx+" (含 我)");
 
-            // 3) 隐藏 原生 底栏 (INVISIBLE 保 占位, 布局 不 跳) — 整行 藏掉
+            // 3) 先建玻璃条，**成功之后**才隐藏原生底栏。
+            //    顺序很关键：原来先 setVisibility(INVISIBLE) 再建，一旦玻璃条起不来
+            //    （液态玻璃库 lg.dex 不在 assets 里 → ClassNotFoundException LiquidGlassTabBar），
+            //    原生底栏已经被藏、替代品又没有 → 首页底栏整条消失。真机实测就是这样。
+            //    现在改成「建不出来就原样保留原生底栏」，纯降级，绝不让 UI 缺一块。
+            if(!ensureGlassLoader(a)){ android.util.Log.i("KSN","doAttach: glass loader 未就绪, 保留原生底栏"); return false; }
+            View built=buildGlassTabBar(a, tabs, labels, shownIdx);
+            if(built==null){ android.util.Log.i("KSN","doAttach: buildGlassTabBar 失败, 保留原生底栏"); return false; }
+            tabBar=built;
+
+            // 3.1) 玻璃条就绪 → 才隐藏原生底栏 (INVISIBLE 保占位, 布局不跳) — 整行藏掉
             tabRow.setVisibility(View.INVISIBLE);
 
-            // 4) 隔离 类加载器 建 真·GPU 液态玻璃 tab bar (首页/消息/笔记 + KSN 槽)
-            if(!ensureGlassLoader(a)){ android.util.Log.e("KSN","doAttach: glass loader 未就绪, retry"); return false; }
-            tabBar=buildGlassTabBar(a, tabs, labels, shownIdx);
-            if(tabBar==null){ android.util.Log.e("KSN","doAttach: buildGlassTabBar 失败, retry"); return false; }
-
-            // 5) 放到 原生 底栏 位置 (底部 居中), 挂到 窗口 根 (全屏 FrameLayout)
+            // 4) 放到 原生 底栏 位置 (底部 居中), 挂到 窗口 根 (全屏 FrameLayout)
             //    高度 = max(原生 底栏 高度, 84dp): 原生 底栏 太矮 会 把 10sp 标签 挤 成 8px 看不见,
             //    84dp 给 图标(26dp)+ 标签(10sp) 留足 空间
             int barH=Math.max((tabRow.getHeight()>0)?tabRow.getHeight():0, dp(a,84));
@@ -150,14 +155,25 @@ public class KsnAttach {
                 if(pv instanceof View){ ((View)pv).setBackgroundColor(0xFFF5F6F8); }
             }catch(Throwable t){}
             ViewGroup host=root;
-            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH);
-            lp.gravity=0x50; // View.BOTTOM
+            // 底部要留出「系统导航条/手势条」的高度，否则真机上玻璃条会被导航条压住、点不到。
+            // Android 10+ 全面屏手势下这块能到 20~40dp，原来固定 gravity=BOTTOM 正好被吃掉。
+            int navH = navBarHeight(a);
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, barH);
+            lp.gravity=0x50;          // View.BOTTOM
+            lp.bottomMargin = navH;   // 抬到导航条之上，不再被遮
             if(host instanceof FrameLayout){ host.addView(tabBar, lp); }
-            else { host.addView(tabBar, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, barH)); }
+            else {
+                ViewGroup.MarginLayoutParams mlp=new ViewGroup.MarginLayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, barH);
+                mlp.bottomMargin = navH;
+                host.addView(tabBar, mlp);
+            }
             tabBar.bringToFront();
             // 底部 系统 导航条 (手势 pill) 背景 设 浅 → 最 底 不 再 发黑, 跟 玻璃条 融 合
             try{ a.getWindow().setNavigationBarColor(0xFFF5F6F8); }catch(Throwable t){}
-            android.util.Log.i("KSN","doAttach: glass tabBar ADDED host="+host.getClass().getSimpleName());
+            android.util.Log.i("KSN","doAttach: glass tabBar ADDED host="+host.getClass().getSimpleName()
+                    +" barH="+barH+" navH="+navH);
             // 自动 签到: 开 着 就 启动 时 补 签到 (后台 线程 跑, 不 挡 UI)
             try{
                 if(com.ka.ksn.KsnAgnes.load(a).autoSign){
@@ -393,19 +409,57 @@ public class KsnAttach {
     public static void hookSettings(Activity a){
         try{
             int id=a.getResources().getIdentifier("item_ksn_ai", "id", a.getPackageName());
-            if(id<=0){ android.util.Log.i("KSN","hookSettings: item_ksn_ai 资源 未 找到"); return; }
-            View row=a.findViewById(id);
-            if(row!=null){
-                row.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ openSettings(a); } });
-                android.util.Log.i("KSN","hookSettings: KSN 行 已 挂 接");
+            if(id<=0){
+                // 本融合包的学通官方设置页没有 item_ksn_ai 这个资源 id（那是原作者在自己 APK 里加的）。
+                // 退一步：往页面右下角挂一个小的常驻入口，点它进 KSN 设置。
+                injectSettingsEntry(a);
+            } else {
+                View row=a.findViewById(id);
+                if(row!=null){
+                    row.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ openSettings(a); } });
+                    android.util.Log.i("KSN","hookSettings: KSN 行 已 挂 接");
+                } else {
+                    injectSettingsEntry(a);
+                }
             }
             // 关 于 页 KSN 更 新 面 板: 隐 藏 学 习通 自 带 "更 新 下 载" 卡 (二 维 码+链 接), 同 位 置 插 我 的 一 键 下 载/安 装 面 板
             try{ a.getWindow().getDecorView().post(new Runnable(){ @Override public void run(){ KsnUpdater.aboutPanel(a); } }); }catch(Throwable t){}
         }catch(Throwable t){ android.util.Log.w("KSN","hookSettings fail: "+t); }
     }
 
+    /** 在官方设置页右下角挂一个「KSN」小入口按钮（资源 id 方案不可用时的兜底）。
+     *  本融合包的学通设置页没有 item_ksn_ai 这个资源 id（那是原作者在自己 APK 里加的），
+     *  所以这里挂一个常驻小按钮，点了进 KSN 设置页。只挂一次，半透明，不挡表单。 */
+    private static void injectSettingsEntry(final Activity a){
+        try{
+            if(a==null) return;
+            final ViewGroup root=(ViewGroup)a.getWindow().getDecorView();
+            final Object tagKey="ksn_entry_btn";
+            if(root.findViewWithTag(tagKey)!=null) return;      // 已挂过
+            android.widget.TextView btn=new android.widget.TextView(a);
+            btn.setText("KSN");
+            btn.setTextSize(13);
+            btn.setTextColor(0xFFFFFFFF);
+            btn.setGravity(android.view.Gravity.CENTER);
+            android.graphics.drawable.GradientDrawable bg=new android.graphics.drawable.GradientDrawable();
+            bg.setColor(0xCC3A86FF);
+            bg.setCornerRadius(dp(a,22));
+            btn.setBackground(bg);
+            btn.setTag(tagKey);
+            btn.setOnClickListener(new View.OnClickListener(){
+                @Override public void onClick(View v){ openSettings(a); }
+            });
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dp(a,58), dp(a,44));
+            lp.gravity=android.view.Gravity.BOTTOM|android.view.Gravity.END;
+            lp.bottomMargin=dp(a,96);
+            lp.rightMargin=dp(a,18);
+            root.addView(btn, lp);
+            btn.bringToFront();
+            android.util.Log.i("KSN","hookSettings: 已挂兜底 KSN 入口按钮(设置页右下角)");
+        }catch(Throwable t){ android.util.Log.w("KSN","injectSettingsEntry fail: "+t); }
+    }
+
     // 关 于 页 = AboutFragment (SettingsActivity 里 的 tab) → smali 在 onViewCreated 里 传 片 段 根 视 图 调 这:
-    // 在 片 段 自 身 视 图 树 隐 藏 "更 新 下 载" 卡 + 同 位 置 插 KSN 面 板
     public static void hookAboutView(View v){
         try{
             if(v==null) return;
@@ -564,6 +618,30 @@ public class KsnAttach {
     }
 
     private static int dp(Context c, int v){ return (int)(v*c.getResources().getDisplayMetrics().density); }
+
+    /** 系统导航条/手势条高度(px)。取不到就退回估算值，保证底栏不会被压住。
+     *  优先级：WindowInsets 真实值 → 资源 navigation_bar_height → 手势模式下估 24dp。 */
+    static int navBarHeight(Activity a){
+        try{
+            if(android.os.Build.VERSION.SDK_INT>=23){
+                android.view.WindowInsets ins=a.getWindow().getDecorView().getRootWindowInsets();
+                if(ins!=null){
+                    int h=ins.getSystemWindowInsetBottom();
+                    if(h>0) return h;
+                }
+            }
+        }catch(Throwable t){}
+        try{
+            android.content.res.Resources r=a.getResources();
+            int id=r.getIdentifier("navigation_bar_height","dimen","android");
+            if(id>0){ int h=r.getDimensionPixelSize(id); if(h>0) return h; }
+        }catch(Throwable t){}
+        // 估计值：三键导航 ~48dp，手势导航 ~24dp
+        try{
+            boolean gesture = android.os.Build.VERSION.SDK_INT>=29;
+            return dp(a, gesture?24:48);
+        }catch(Throwable t){ return 0; }
+    }
 
     public static void openPanel(Context c){
         try{
