@@ -406,7 +406,51 @@ App 启动几秒就把它冲掉了，所以我一开始以为 `KsnAttach` 没跑
 > ⚠️ 边界（照抄 ANTICHEAT.md）：强制交卷**不在客户端**，它是 H5 页面自己发的 XHR，
 > 客户端只是取证方。所以「切屏不再被上报」能做到，「老师端看录像」做不到。
 
-### 9.4 回归测试
+### 9.4 端到端实测：作业2「<作业名>」（24 题）
+
+课程「<课程名>」，真机全流程跑通 —— 这是**注入层第一次验到「答完整份」**
+（§9.2 的 A6 只验到「注入了」）。
+
+```
+WebAppCommonViewer → doHomeWork
+  KsnInject 接上 kaKsnBridge
+  → app.js 逐题：扫题 → 取答案 → 回填 → tempSave → 翻下一题
+  → 24/24 全答（单选 12 + 判断/简答 12）
+  → 每题 doNormalHomeWorkSubmit?tempSave=true 都返回
+     {"msg":"success！","stuStatus":1,"status":true}
+  → 停在 24/24「提交」，不自动交卷（交卷要手动 / 开自动交卷）
+```
+
+**过程中修掉一个真 bug（`responses` 模式视觉题被服务端拒）**：
+
+```
+Failed to deserialize the JSON body into the target type:
+input: unknown variant `text`, expected one of `input_text`, `output_text`,
+`input_image`, `input_file`, `refusal`
+```
+
+两种接入模式的内容块 schema 不同，`app.js` 的 `buildVisionContent` 按 chat 写死：
+
+| 模式 | 文本块 | 图片块 |
+| --- | --- | --- |
+| `chat` | `{type:"text"}` | `{type:"image_url", image_url:{url:"data:..."}}` |
+| `responses` | `{type:"input_text"}` | `{type:"input_image", image_url:"data:..."}` |
+
+改成按 `CFG.mode` 产出后，含图的第 2/3 题一次通过（`filled 1/1`）。
+Java 侧 `KsnAgnes.askWithImage` 本来就是对的，只补了注释。
+
+> **第 18 / 20 题不用修**：页面标「简答题」，是**老师建题时题型选错了**
+> （原题本意是判断题）。正确答案就是布尔，填进 textarea 后显示成「对」「错」是对的。
+> 这属于原题数据问题，不是注入层的 bug。
+
+**付费题库实测**（用户卡密，**只用于验证，未写入 APK**）：
+
+| 题 | 结果 |
+| --- | --- |
+| PPT中将关联分为三类… | `hit`，`is_correct` 标出「随机关联」✓（`ai_generated=true` 但答案正确 → 复证 B8） |
+| 中华人民共和国成立于哪一年 | `hit`，`is_correct` 标出「1949」✓（`ai_generated=false`） |
+
+### 9.5 回归测试
 
 ```bash
 node tests\autofill_test.js     # 14/14
