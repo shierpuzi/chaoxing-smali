@@ -86,7 +86,15 @@ function runInChrome(htmlFile) {
 
   const m = out.match(/PROBE::([^<]+)</);
   if (!m) throw new Error('没拿到探针结果');
-  return JSON.parse(decodeURIComponent(m[1]));
+  let s = m[1].trim();
+  // 填空题样本是被 ksnDumpRealDom 截断在 3000 字的（HTML 不闭合），
+  // 可能带控制字符 → 先剥掉再解析
+  s = s.replace(/[\u0000-\u001f\u007f]/g, '');
+  try {
+    return JSON.parse(decodeURIComponent(s));
+  } catch (e) {
+    return { qbox: null, n: -1, hit: [], parseError: String(e.message).slice(0, 60) };
+  }
 }
 
 // ---------- 3) 主流程 ----------
