@@ -1,0 +1,136 @@
+{
+  "_note": [
+    "手机 WebView 考试页仿真器的题库 + 期望答案。",
+    "这一份 JSON 同时被 exam_webview_sim.py（网页）和 verify_sim.js（node 验证）读取，",
+    "两边用同一份数据 + 同一个 sim_dom.js 构造 DOM，保证「页面上看到的」和「脚本断言的」是同一件事。",
+    "",
+    "结构依据：work/REAL_DOM.md §10（真机 realdom dump）",
+    "  .answerMain.questionWrap.singleQuesId  /  input[name=typeName<qid>]  / ",
+    "  .answerList[.mulChoice] name=\"A\"  >  .No(裸字母) + .answerInfo > cc > p",
+    "",
+    "answer  = 后端会下发的值（字母 / 选项原文 / 判断真值 / 填空数组）",
+    "expect  = 卷面上必须被选中的结果（字母串 / 填空数组）"
+  ],
+  "bindDefault": "touch",
+  "questions": [
+    {
+      "qid": "886116857",
+      "num": 1,
+      "typeName": "单选题",
+      "typeCode": "0",
+      "stem": "在运行所有 ROS 程序前，需要先运行哪个指令？",
+      "opts": [
+        { "L": "A", "text": "rosrun" },
+        { "L": "B", "text": "roscore" },
+        { "L": "C", "text": "rosnode" },
+        { "L": "D", "text": "rostopic" }
+      ],
+      "answer": "B",
+      "expect": "B"
+    },
+    {
+      "qid": "886116859",
+      "num": 2,
+      "typeName": "单选题",
+      "typeCode": "0",
+      "note": "字母 vs 正文歧义：A 的正文就是字母 'C'，答案 value='C' 指的是 C 选项（正文 '.c'），不是 A",
+      "stem": "C 语言源文件的默认扩展名是？",
+      "opts": [
+        { "L": "A", "text": "C" },
+        { "L": "B", "text": ".cpp" },
+        { "L": "C", "text": ".c" },
+        { "L": "D", "text": ".h" }
+      ],
+      "answer": "C",
+      "expect": "C"
+    },
+    {
+      "qid": "886116860",
+      "num": 3,
+      "typeName": "单选题",
+      "typeCode": "0",
+      "note": "首字母误判：A 的正文以 #include 开头，答案给的是正文原文",
+      "stem": "下列哪一行是正确的 C 语言头文件包含语句？",
+      "opts": [
+        { "L": "A", "text": "#include <stdio.h>" },
+        { "L": "B", "text": "import stdio.h" },
+        { "L": "C", "text": "#define <stdio.h>" },
+        { "L": "D", "text": "using stdio.h" }
+      ],
+      "answer": "#include <stdio.h>",
+      "expect": "A"
+    },
+    {
+      "qid": "886116863",
+      "num": 4,
+      "typeName": "多选题",
+      "typeCode": "1",
+      "stem": "ROS 服务的通信机制具有以下哪些特点？",
+      "opts": [
+        { "L": "A", "text": "双向" },
+        { "L": "B", "text": "同步" },
+        { "L": "C", "text": "异步" },
+        { "L": "D", "text": "一对多" }
+      ],
+      "answer": "ACD",
+      "expect": "ACD"
+    },
+    {
+      "qid": "886116866",
+      "num": 5,
+      "typeName": "多选题",
+      "typeCode": "1",
+      "note": "真机实测存在 6 选项（A–F）的题，字母范围别写死 A-D",
+      "stem": "创建功能包 demo 后，demo 目录下会自动生成以下哪些文件和文件夹？",
+      "opts": [
+        { "L": "A", "text": "src文件夹" },
+        { "L": "B", "text": "build文件夹" },
+        { "L": "C", "text": "CMakeLists.txt" },
+        { "L": "D", "text": "package.xml" },
+        { "L": "E", "text": "include文件夹" },
+        { "L": "F", "text": "srv文件夹" }
+      ],
+      "answer": "ACDF",
+      "expect": "ACDF"
+    },
+    {
+      "qid": "886116870",
+      "num": 6,
+      "typeName": "判断题",
+      "typeCode": "3",
+      "note": "判断题走 _boolOf，不是字母匹配",
+      "stem": "在 ROS 中，同一个节点既可以是发布者又可以是订阅者。",
+      "opts": [
+        { "L": "A", "text": "对" },
+        { "L": "B", "text": "错" }
+      ],
+      "answer": "对",
+      "expect": "A"
+    },
+    {
+      "qid": "886116871",
+      "num": 7,
+      "typeName": "判断题",
+      "typeCode": "3",
+      "stem": "ROS 2 的节点之间必须通过 Master 才能发现彼此。",
+      "opts": [
+        { "L": "A", "text": "对" },
+        { "L": "B", "text": "错" }
+      ],
+      "answer": "错",
+      "expect": "B"
+    },
+    {
+      "qid": "886116875",
+      "num": 8,
+      "typeName": "填空题",
+      "typeCode": "2",
+      "note": "多空填空：空数与答案数必须一一对应",
+      "stem": "ROS 服务系统中，服务端调用 ______() 注册服务，客户端调用 ______() 请求服务。",
+      "opts": [],
+      "blanks": 2,
+      "answer": ["advertise", "serviceClient"],
+      "expect": ["advertise", "serviceClient"]
+    }
+  ]
+}

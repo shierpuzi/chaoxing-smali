@@ -159,7 +159,7 @@ class Doc {
 
 // ---------------------------------------------------------------- 沙箱
 const DEPS = ['qOptionEls', 'qOptionElsByStructure', 'qOptionLetter', 'qOptionText', 'qtype', 'imgDataURLs', '_normText',
-              'cleanStem', '_isChoiceType', 'validForChoice'].map(grabFunc).filter(Boolean).join('\n');
+              'cleanStem', '_isChoiceType', 'validForChoice', 'splitBlankParts', '_boolOf'].map(grabFunc).filter(Boolean).join('\n');
 
 const autoStart = appSrc.indexOf('window.__ksnAutoFill=function(answers){');
 if (autoStart < 0) { console.error('找不到 __ksnAutoFill'); process.exit(1); }
@@ -177,6 +177,7 @@ const metaRes = (appSrc.match(/var (STEM_[A-Z0-9]+)\s*=[^;]+;/g) || []).join('\n
 const sandbox =
   qbox + '\n' + metaRes + '\n' + DEPS + '\n' +
   'var setMsg=function(){};\n' +
+  'var ksnTap=function(el){ if(el&&el.click) el.click(); };\n' +
   'var dumpToBackend=function(){};\n' +
   'var _scanDumped={};\n' +
   'var __fn=' + autoBody + ';\n' +
@@ -635,6 +636,93 @@ console.log('\n=== 11) 真实考试页 HTML（实测 class）：.answerList/.No/
   const got = rows.map((r, i) => r._clicked > 0 ? 'ABCDEF'[i] : '').join('');
   check('多选 ACF → 点中 A、C、F', got === 'ACF', 'got=' + JSON.stringify(got));
   check('返回值 > 0', n > 0, 'ret=' + n);
+}
+
+console.log('\n=== 12) 文字答案还原成字母（真机实测的失败点）===');
+{
+  // 真机日志实测：多选题「ROS的组成部分包括以下哪几部分？」
+  //   模型返回 value="操作系统（Operating System）" 这种**文字**，
+  //   而选项是 生态系统/应用功能/开发工具/通信机制。
+  //   旧逻辑：先按字母解析失败 → 再按文字匹配也失败 → 整条丢弃
+  //   → answerResult = "已取到答案但未填进去 (1 题)"
+  // 这里验证「文字能匹配到选项时，要还原成字母并点中」。
+  const doc = new Doc();
+  const q = mkExamQ(doc, {
+    stem: 'ROS的组成部分包括以下哪几部分？',
+    letters: ['A', 'B', 'C', 'D'],
+    texts: ['生态系统', '应用功能', '开发工具', '通信机制']
+  });
+  const sb = build(doc);
+
+  // 单个文字的答案 → 应还原成 C（开发工具）
+  const n1 = sb.fill([{ qid: 'q0', value: '开发工具' }]);
+  check('文字「开发工具」→ 点中 C', clicked(q) === 'C', 'got=' + JSON.stringify(clicked(q)));
+  check('返回值 > 0', n1 > 0, 'ret=' + n1);
+
+  // 带括号/空格的文字也要能匹配
+  const doc2 = new Doc();
+  const q2 = mkExamQ(doc2, {
+    letters: ['A', 'B', 'C', 'D'],
+    texts: ['生态系统', '通信机制', '开发工具', '应用功能']
+  });
+  build(doc2).fill([{ qid: 'q0', value: '通信机制（Communication）' }]);
+  check('带括号文字 → 点中 B', clicked(q2) === 'B', 'got=' + JSON.stringify(clicked(q2)));
+
+  // 完全对不上的文字 → 仍然要拒绝（不能乱点）
+  const doc3 = new Doc();
+  const q3 = mkExamQ(doc3, {
+    letters: ['A', 'B', 'C', 'D'],
+    texts: ['生态系统', '应用功能', '开发工具', '通信机制']
+  });
+  const n3 = build(doc3).fill([{ qid: 'q0', value: '操作系统（Operating System）' }]);
+  check('对不上的文字 → 一个都不点', clicked(q3) === '', 'got=' + JSON.stringify(clicked(q3)));
+  check('对不上的文字 → 返回 0', n3 === 0, 'ret=' + n3);
+}
+
+console.log('\n=== 13) 多空拆分：一个 value 里的多段答案要分别落进各空 ===');
+{
+  // 真机反馈：第 12 题有 6 个空，答案却只写在第 1 空。
+  // 成因之一是模型把 6 个空的答案合成了一个 value。
+  const cases = [
+    ['换行分隔', 'advertise\nchat_pub.publish(msg)\nros::spin()'],
+    ['双竖线分隔', 'advertise || chat_pub.publish(msg) || ros::spin()'],
+    ['分号分隔', 'advertise；chat_pub.publish(msg)；ros::spin()'],
+    ['编号分隔', '1) advertise 2) chat_pub.publish(msg) 3) ros::spin()'],
+    ['圈号分隔', '① advertise ② chat_pub.publish(msg) ③ ros::spin()'],
+  ];
+  for (const [name, val] of cases) {
+    const doc = new Doc();
+    const bl = mkBlanks(doc, 3);
+    build(doc).fill([{ qid: 'q0', value: val }]);
+    const got = bl.inputs.map(i => i._val || '');
+    const ok = got[0] === 'advertise'
+      && got[1] === 'chat_pub.publish(msg)'
+      && got[2] === 'ros::spin()';
+    check(name + ' → 三空各就各位', ok, JSON.stringify(got));
+  }
+
+  // 单段答案 + 多空：只填第 1 空，但必须不糊成一串
+  const doc = new Doc();
+  const bl = mkBlanks(doc, 4);
+  build(doc).fill([{ qid: 'q0', value: '只有一个答案' }]);
+  const got = bl.inputs.map(i => i._val || '');
+  check('单答案多空：第1空有值', got[0] === '只有一个答案', JSON.stringify(got));
+  check('单答案多空：第2~4空留空', got[1] === '' && got[2] === '' && got[3] === '',
+    JSON.stringify(got));
+}
+
+console.log('\n=== 14) 答案浮层：暂停隐藏 / 继续显示 ===');
+{
+  // 浮层必须和双击暂停联动。这里只验证 app.js 里确实有联动调用
+  // （真实 DOM 效果要在设备上看，这里防的是「改代码时把联动删了」）。
+  const src = fs.readFileSync(
+    path.join(__dirname, '..', 'KSNStudy', 'src', 'assets', 'app.js'), 'utf8');
+  check('__KSN_SET 里调用 _ovSync', /__KSN_SET=function\(b\)\{[\s\S]{0,400}_ovSync/.test(src));
+  check('_ovSync 依据 ksnOn 决定显隐', /_ovVisible\s*&&\s*ksnOn/.test(src));
+  check('浮层无背景色', /background:transparent/.test(src));
+  check('浮层无边框', /border:none/.test(src));
+  check('浮层无阴影', /box-shadow:none/.test(src));
+  check('字号 11px（小）', /font:11px/.test(src));
 }
 
 console.log('\n' + '='.repeat(58));

@@ -186,6 +186,7 @@
     //    这比拿 class/题干前 60 字去猜可靠得多，所以放最前。
     if(el && el.querySelector){
       try{
+        // 先读 typeName（中文题型，最可靠）
         var tn=el.querySelector('input[name^="typeName"]');
         if(tn){
           var tv=(tn.value!==undefined && tn.value!==null && tn.value!=="")
@@ -197,12 +198,20 @@
             if(/简答|论述|名词|填空|综合/.test(tv))return"essay";
           }
         }
-        // 题型 code：1=多选 2=填空（实测）
-        var tc=el.querySelector('input[name^="type"]:not([name^="typeName"])');
-        if(tc){
-          var cv=(tc.getAttribute&&tc.getAttribute("value"))||"";
+        // 再读题型 code。
+        // 注意选择器必须排除 typeName，否则 name="typeName123" 也会命中
+        // `[name^="type"]`，code 判断会拿中文当 code 用。
+        // 用逐一遍历而不是 CSS `:not([name^="typeName"])`，
+        // 因为后者在部分 WebView 上不生效。
+        var cand=el.querySelectorAll('input[name^="type"]');
+        for(var ti=0;ti<cand.length;ti++){
+          var inm=(cand[ti].getAttribute&&cand[ti].getAttribute("name"))||"";
+          if(/^typeName/i.test(inm)) continue;      // 跳过中文题型那个
+          if(!/^type\d+$/i.test(inm)) continue;     // 只要 type<数字>
+          var cv=(cand[ti].getAttribute&&cand[ti].getAttribute("value"))||"";
           if(cv==="1")return"multi";
           if(cv==="2")return"essay";
+          if(cv==="0")return"single";
         }
       }catch(_){}
     }
@@ -579,7 +588,22 @@
           return out;
         }
       }
-      out.push({idx:0, type:"page", stem:cleanStem(document.body).slice(0,8000), images:[]});
+      // 兜底：整页当一题。
+      //
+      // 这条以前是无条件执行的，结果在「考试说明/考试列表」这种非答题页上
+      // 也会把整页文字（实测 2623 字）当成一道题发给模型：
+      //   · 白烧一次 API 调用
+      //   · 页面上有表格/代码时，模型会把表格里的示例 SQL 当答案返回
+      //     （实测返回了一段 select ... inner join ... ）
+      // 现在只在「页面上真的找不到任何题目特征」且**文本量不像整页说明**时才兜底，
+      // 并且明确标成 page（模型约定对 page 返回空串）。
+      var bodyTxt=cleanStem(document.body)||"";
+      var looksLikeIntro=/我已阅读并同意|考试说明|答题时长|考试名称|共包含\s*\d+\s*道题/.test(bodyTxt);
+      if(looksLikeIntro || bodyTxt.length>1200){
+        // 非答题页 → 不产生"题目"，避免污染答案与浪费调用
+        return out;
+      }
+      out.push({idx:0, type:"page", stem:bodyTxt.slice(0,4000), images:[]});
       return out;
     }
     for(var i=0;i<items.length;i++){
@@ -590,10 +614,158 @@
     }
     return out;
   }
+  // ================= 答案浮层（人工兜底）=================
+  // 目的：引擎答不准时，人不用翻 logcat 就能看到「引擎到底给了什么答案」，
+  // 直接照着在卷面上点。
+  //
+  // 设计要求（用户明确提过）：
+  //   · 不要背景色、不要边框、不要阴影 —— 太招摇，容易被旁人/监考看到
+  //   · 字号要小
+  //   · 和「双击标题暂停/继续」联动：暂停时隐藏，继续时显示
+  //
+  // 做法：只在**每条答案文字**上加一圈很淡的描边(shadow)，不画盒子。
+  // 这样字浮在页面上但不像个控件。
+  var _ovBox=null, _ovList=null, _ovRows={};
+  var _ovVisible=false;
+
+  var _OV_STYLE =
+    "position:fixed;right:6px;bottom:70px;z-index:2147483000;"+
+    "max-width:56vw;max-height:40vh;overflow:hidden;"+
+    "background:transparent;border:none;box-shadow:none;padding:0;"+
+    "font:11px/1.4 -apple-system,sans-serif;pointer-events:none;"+
+    "text-align:right;";
+
+  // 单行样式：无底色，靠 text-shadow 让字在浅色/深色卷面上都看得清
+  var _OV_ROW =
+    "padding:1px 2px;color:#2b6cf6;opacity:.92;"+
+    "text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 3px #fff;"+
+    "word-break:break-all;";
+
+  function _ovEnsure(){
+    if(_ovBox && _ovBox.parentNode) return _ovBox;
+    try{
+      if(!document.body) return null;
+      var box=document.createElement("div");
+      box.id="ksnAnswerOverlay";
+      box.setAttribute("style",_OV_STYLE);
+
+      var list=document.createElement("div");
+      list.setAttribute("style","display:none;");
+
+      box.appendChild(list);
+      document.body.appendChild(box);
+      _ovBox=box; _ovList=list;
+      return box;
+    }catch(_){ return null; }
+  }
+
+  /** 按当前开关状态决定浮层显示/隐藏。暂停 → 隐藏，继续 → 显示。 */
+  function _ovSync(){
+    try{
+      if(!_ovBox) return;
+      var show = (_ovVisible && ksnOn);
+      _ovList.style.display = show ? "block" : "none";
+    }catch(_){}
+  }
+
+  /** 用一批答案刷新浮层。answers 是 [{qid,value}]；note 是结果说明；
+   *  raw 是引擎原始返回 —— 解析不出 JSON 时，把原文摆出来才是真兜底。 */
+  function ksnShowAnswers(answers, note, raw){
+    try{
+      if(!document.body) return;
+      var box=_ovEnsure();
+      if(!box) return;
+      try{
+        var f=(answers&&answers[0])?((""+ (answers[0].value==null?"":answers[0].value)).slice(0,40)):"(null)";
+        ksnDiag("overlay: n="+(answers?answers.length:0)+" first="+f+" note="+(""+(note||"")).slice(0,20));
+      }catch(_){}
+      var list=_ovList;
+      while(list.firstChild) list.removeChild(list.firstChild);
+      _ovRows={};
+
+      // 只显示「有答案」的条目，且把 qid 缩成 q0→0 这种极短前缀，
+      // 避免整块太显眼。空答案单独用一句极短提示。
+      var any=false;
+      if(answers && answers.length){
+        for(var i=0;i<answers.length;i++){
+          var a=answers[i]||{};
+          var v=(a.value==null?"":""+a.value).trim();
+          if(!v) continue;
+          // 太长的答案（>40 字）截断，浮层不该占半屏
+          if(v.length>40) v=v.slice(0,40)+"…";
+          var qid=(a.qid!=null?(""+a.qid):("q"+i)).replace(/^q/,"");
+          var row=document.createElement("div");
+          row.setAttribute("style",_OV_ROW);
+          row.textContent=qid+"  "+v;
+          list.appendChild(row);
+          _ovRows[qid]=row;
+          any=true;
+        }
+      }
+      if(!any){
+        // 解析不出 JSON 时，把**引擎原始返回**摆出来 —— 这才是兜底的意义：
+        // 模型偶尔不按格式回 JSON（实测回过解释性长文），
+        // 这时"无答案"等于什么都没告诉人；原文至少能让人自己判断选哪个。
+        var rt=(""+(raw==null?"":raw)).trim();
+        if(rt){
+          rt=rt.replace(/```[a-z]*/gi,"").replace(/\s+/g," ").trim();
+          if(rt.length>160) rt=rt.slice(0,160)+"…";
+          var r2=document.createElement("div");
+          r2.setAttribute("style",_OV_ROW+"color:#c46a00;");
+          r2.textContent=rt;
+          list.appendChild(r2);
+        }else{
+          var d=document.createElement("div");
+          d.setAttribute("style",_OV_ROW+"color:#c46a00;");
+          d.textContent="无答案";
+          list.appendChild(d);
+        }
+      }
+      if(note){
+        var n=document.createElement("div");
+        n.setAttribute("style",_OV_ROW+"color:#666;opacity:.8;");
+        n.textContent=(""+note).slice(0,30);
+        list.appendChild(n);
+      }
+
+      _ovVisible=true;
+      _ovSync();          // 暂停中就保持隐藏
+    }catch(_){}
+  }
+
+  /** 从原始响应里抠出 answers 数组（模型返回/题库返回都走这里）。 */
+  function _ovExtract(res){
+    try{
+      var a=(typeof tryParseAnswers==="function")? tryParseAnswers(""+res) : null;
+      if(a && a.length) return a;
+    }catch(_){}
+    return null;
+  }
+
+  window.__ksnShowAnswers=ksnShowAnswers;
+  window.__ksnHideAnswers=function(){ _ovVisible=false; _ovSync(); };
+
+  // 发给**题库**的文本：只有干净题干，绝不能带任何提示语。
+  // （踩过：把「→ 返回多个字母, 如 ACD」贴进题干后，题库拿它去检索，
+  //   结果把「操作系统（Operating System）」这种无关答案当命中返回了。）
+  function batchTextForSearch(questions){
+    var s=[];
+    for(var i=0;i<questions.length;i++){
+      var q=questions[i];
+      s.push("["+q.idx+"] ("+q.type+") "+q.stem);
+    }
+    return s.join("\n\n");
+  }
+  // 发给**模型**的文本：同样是干净题干。
+  // 格式要求（单选回字母、多选回多字母…）放在 systemPrompt 里，
+  // 不能贴进题干 —— 题干是题库检索的输入，掺提示语会污染检索结果。
   function batchText(questions){
     var s=[];
-    for(var i=0;i<questions.length;i++){ var q=questions[i];
-      s.push("["+q.idx+"] ("+q.type+ (q.images&&q.images.length? " 含图"+q.images.length:"") + ") "+q.stem); }
+    for(var i=0;i<questions.length;i++){
+      var q=questions[i];
+      s.push("["+q.idx+"] ("+q.type+") "+
+             (q.images&&q.images.length? "含图"+q.images.length+" ":"")+q.stem);
+    }
     return s.join("\n\n");
   }
 
@@ -608,7 +780,12 @@
   }
 
   var DEFAULTCFG={endpoint:"",apiKey:"",model:"",temperature:0,
-    systemPrompt:"你是超级助教。用户发给你一批编号题目(可能带图)。直接给答案, 不要复述题目。只输出JSON {\"answers\":[{\"qid\":\"q0\",\"value\":\"...\"}]}。题目行里 (judge) 标注的是判断题, 只填「对」或「错」两个字; 单选填选项字母;多选填多字母;填空/简答简短。有图的题请看图作答。"};
+    systemPrompt:"你是超级助教。用户发给你一批编号题目(可能带图)。直接给答案, 不要复述题目。只输出JSON {\"answers\":[{\"qid\":\"q0\",\"value\":\"...\"}]}。"+
+      "格式规则(必须严格遵守): 题目行里的 (single) = 单选题, value 只填**一个选项字母**(如 \"B\"), 绝不要填选项文字; "+
+      "(multi) = 多选题, value 只填**若干个选项字母**(如 \"ACD\"), 绝不要填文字; "+
+      "(judge) = 判断题, value 只填「对」或「错」两个字; "+
+      "(essay) = 填空/简答, value 填要写进空里的内容; "+
+      "(page) = 整页说明不是题目, value 留空字符串。有图的题请看图作答。"};
   function mergeCfg(){ var o={}; for(var i=0;i<arguments.length;i++){ var s=arguments[i]; if(!s)continue; for(var k in s){ if(s.hasOwnProperty(k)) o[k]=s[k]; } } return o; }
   // 用户配置 (KSN 面板 保存的 ksn_user.json): 最高优先. 面板填的 API/Key/模型/视觉模型/参数 立即生效
   function loadUserCfg(cb){
@@ -642,9 +819,24 @@
   // 会先自己答一轮再收到暂停指令 → 暂停形同虚设（实测踩过）。
   // 现在默认关着，原生侧每个 tick 都会推一次真实状态，最多晚 1.5s 才开始答。
   var ksnOn=false;
+  // 诊断：把「为什么没开始答」直接打到 logcat。
+  // 之前完全看不到引擎的任何输出，无法判断是没触发、还是触发后被门控挡住。
+  function ksnDiag(why){
+    try{
+      var g=(typeof autoGate==="function")?(function(){try{return JSON.stringify({exam:autoGate("exam"),work:autoGate("work")});}catch(_){return "?";}})():"-";
+      var msg="DIAG "+why+" on="+ksnOn+" pageKind="+(typeof pageKind==="function"?pageKind():"-")
+              +" auto="+g;
+      if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(msg); }catch(_){} }
+    }catch(_){}
+  }
+  window.__ksnDiag=ksnDiag;
   window.__KSN_SET=function(b){
     ksnOn=!!b;
     setMsg("ksn "+(ksnOn?"on":"paused"));
+    // 和答案浮层联动：暂停 → 隐藏，继续 → 显示。
+    // 暂停通常意味着「有人来了/我自己要看卷面」，这时答案不能留在屏幕上。
+    try{ if(typeof _ovSync==="function") _ovSync(); }catch(_){}
+    ksnDiag("after __KSN_SET("+b+")");
     try{ window.__ksnPaused=!ksnOn; }catch(_){}
     return ksnOn;
   };
@@ -699,6 +891,31 @@
   function doCopy(){
     var text=batchText(lastQuestions.length?lastQuestions:scan());
     if(BRIDGE&&typeof BRIDGE.ksnCopy==="function"){ try{ BRIDGE.ksnCopy(text); }catch(e){} }
+  }
+
+  // 把「多空题的合并答案」拆回各空。
+  //
+  // 模型/题库对一个多空填空题，经常把几个空的答案合在一个 value 里，
+  // 常见分隔形式：换行、"||"、"；"、"、"，或者 "1) xxx 2) yyy" 这种编号。
+  // 之前没有这一步，整个合并串被塞进第 1 空 —— 用户实测就是这个现象。
+  function splitBlankParts(v){
+    var s=(""+(v==null?"":v)).trim();
+    if(!s) return [""];
+    // 1) 显式分隔符优先
+    var p=s.split(/\s*(?:\|\||\n|\r|；|;)\s*/).filter(function(x){return x&&x.trim();});
+    if(p.length>1) return p.map(function(x){return x.trim();});
+    // 2) 编号形式：1) 2) (1) (2) ① ② 一、
+    var m=s.match(/(?:^|\s)(?:[（(]\s*\d+\s*[）)]|\d+\s*[.)、]|[①②③④⑤⑥⑦⑧⑨⑩]|[一二三四五六七八九十]\s*[、.])/g);
+    if(m && m.length>1){
+      var seg=s.split(/(?:[（(]\s*\d+\s*[）)]|\d+\s*[.)、]|[①②③④⑤⑥⑦⑧⑨⑩]|[一二三四五六七八九十]\s*[、.])/)
+                .map(function(x){return x.trim();}).filter(Boolean);
+      if(seg.length>1) return seg;
+    }
+    // 3) 顿号/逗号也可当分隔，但风险高（答案本身可能含逗号）——
+    //    只在段数明显且每段都短的时候才拆
+    var c=s.split(/\s*[、,，]\s*/).filter(function(x){return x&&x.trim();});
+    if(c.length>1 && c.length<=12 && c.every(function(x){return x.trim().length<=24;})) return c.map(function(x){return x.trim();});
+    return [s];
   }
 
   function fillAnswers(r){
@@ -766,13 +983,17 @@
       // 真机考试页用 .check_answer（单选）/ .check_answer_dx（多选）
       // —— 这是电脑端脚本 L5986-5990 用来判重的依据，比读 aria-checked 可靠。
       // 作业页用 aria-checked="true"。两路都认。
+      //
+      // 注意**不能**把 `on` 放进来：class 里带 on 的元素太多了
+      // （button-on、icon-on、turn-on…），一旦误命中就恒判「已选中」
+      // → 一个选项都不点，而且日志还会说「填了」。
       function _isChecked(el){
         try{
           if(!el) return false;
           if(el.querySelector && el.querySelector(".check_answer,.check_answer_dx")) return true;
           if(el.getAttribute && el.getAttribute("aria-checked")==="true") return true;
           var cn=(" "+(el.className||"")+" ");
-          if(/(^|\s)(check_answer|check_answer_dx|selected|checked|active|cur|on)(\s|$)/.test(cn)) return true;
+          if(/(^|\s)(check_answer|check_answer_dx|selected|checked|active|cur)(\s|$)/.test(cn)) return true;
           // 往上两层也看一眼（选中态可能挂在父容器上）
           var p=el.parentNode, hop=0;
           while(p && hop<2){
@@ -782,6 +1003,38 @@
           }
         }catch(_){}
         return false;
+      }
+      // 选项点击：**必须走事件序列，不能只 .click()**。
+      //
+      // 手机 WebView 里这些选项常常绑的是 touchstart/touchend，元素上根本没有
+      // click 监听。于是 el.click() 会「成功返回」但页面状态不变 ——
+      // 表现就是日志写 filled 1/1，卷面上一个都没选。桌面浏览器测不出来。
+      // 这里补 touch 序列 + 鼠标序列，最后再补一次原生 click。
+      //
+      // 刻意**不点父元素**：选项的父级是整题容器，点它会误触别的选项。
+      function ksnTap(el){
+        if(!el) return;
+        try{
+          var rc=el.getBoundingClientRect?el.getBoundingClientRect():{left:0,top:0,width:0,height:0};
+          var cx=rc.left+(rc.width||0)/2, cy=rc.top+(rc.height||0)/2;
+          var mo={bubbles:true,cancelable:true,view:window,button:0,
+                  clientX:cx,clientY:cy,screenX:cx,screenY:cy,pageX:cx,pageY:cy};
+          try{
+            var mkT=function(type){
+              var t={identifier:Date.now(),target:el,clientX:cx,clientY:cy,pageX:cx,pageY:cy,screenX:cx,screenY:cy};
+              return new TouchEvent(type,{bubbles:true,cancelable:true,
+                touches:type==="touchend"?[]:[t],
+                targetTouches:type==="touchend"?[]:[t],
+                changedTouches:[t]});
+            };
+            el.dispatchEvent(mkT("touchstart"));
+            el.dispatchEvent(mkT("touchend"));
+          }catch(_){}
+          try{ el.dispatchEvent(new MouseEvent("mousedown",mo)); }catch(_){}
+          try{ el.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
+          try{ el.dispatchEvent(new MouseEvent("click",mo)); }catch(_){}
+        }catch(_){}
+        try{ el.click(); }catch(_){}
       }
       function _optionGroups(){        var groups=[];
         // 先按「题目容器」分组（真机结构 .singleQuesId / .wid750 等）
@@ -930,6 +1183,47 @@
       // 该组的答案是「字母」还是「选项原文」？
       // 选择题两种都合法，但必须能落地：字母要在选项里存在，
       // 原文要在某个选项里能匹配上。否则整条丢弃。
+      // 把「选项文字」还原成「字母」。
+      // 模型/题库经常直接给选项原文（"操作系统（Operating System）"），
+      // 尤其多选题。旧逻辑要么当字母解析失败、要么整条丢弃，结果就是
+      // 「已取到答案但未填进去」。这里先做一次文字→字母的映射，
+      // 映射成功就走上正常的字母点击路径。
+      //
+      // 必须防「思考过程/长解释」：实测模型有时把推理过程当答案返回
+      // （"We need answer Chinese multi. Need know ROS? ... package.xml, CMakeLists.txt"），
+      // 这种长文本里随便就能匹配上多个选项 → 误点一片。
+      // 因此：只接受**明显是选项文字**的短答案，且最多匹配 1 个选项
+      // （除非所有命中都完全相等，那才是真正的多选）。
+      function _lettersFromText(val, grp){
+        var raw=(""+(val==null?"":val)).trim();
+        // 太长的绝不可能是选项原文，直接拒绝
+        if(raw.length>60) return "";
+        // 句子里带标点/换行的也当解释，不当选项
+        if(/[\n\r]/.test(raw)) return "";
+        var target=_normText(raw);
+        if(!target || target.length<2) return "";
+        // 整段答案长度远超任何选项文字 → 不是选项原文
+        var maxOptLen=0;
+        for(var m=0;m<grp.spans.length;m++){
+          var t0=_normText(qOptionText(grp.spans[m])||"");
+          if(t0.length>maxOptLen) maxOptLen=t0.length;
+        }
+        if(maxOptLen && target.length>maxOptLen*2) return "";
+
+        var exact=[], partial=[];
+        for(var i=0;i<grp.spans.length;i++){
+          var L=qOptionLetter(grp.spans[i]);
+          if(!L) continue;
+          var txt=_normText(qOptionText(grp.spans[i])||"");
+          if(!txt) continue;
+          if(txt===target) exact.push(L);
+          else if(target.length>=3 && (target.indexOf(txt)>=0 || txt.indexOf(target)>=0)) partial.push(L);
+        }
+        if(exact.length) return exact.join("");
+        // 部分匹配只允许唯一命中，否则宁可不填
+        if(partial.length===1) return partial[0];
+        return "";
+      }
       function _ansUsableForChoice(ans, grp){
         var val=(""+(ans&&ans.value==null?"":ans.value)).trim();
         if(!val) return false;
@@ -942,6 +1236,8 @@
           // 是纯字母但该题没有这个选项 → 不可用（别硬点第一个）
           return false;
         }
+        // 文字答案：先尝试还原成字母
+        if(_lettersFromText(val, grp).length) return true;
         var target=_normText(val);
         if(target.length<1) return false;
         for(var j=0;j<grp.spans.length;j++){
@@ -974,7 +1270,7 @@
                 var inner=null;
                 try{ inner=sp0.querySelector('span[data="'+key+'"]'); }catch(_){}
                 if(inner){
-                  if(!_isChecked(inner) && !_isChecked(sp0)){ try{ inner.click(); done=true; }catch(_){} }
+                  if(!_isChecked(inner) && !_isChecked(sp0)){ try{ ksnTap(inner); done=true; }catch(_){} }
                   else done=true;
                   continue;
                 }
@@ -997,6 +1293,8 @@
           // 选择题：答案必须先过「能落地」校验，垃圾答案直接丢
           if(!_ansUsableForChoice(ans, grp)) continue;
           var ch=_lettersOf(ans);
+          // 文字答案 → 先还原成字母，再走统一的点击路径
+          if(!ch.length){ ch=_lettersFromText(ans&&ans.value, grp); }
           var clicked=false;
           if(ch.length){
             for(var c=0;c<grp.spans.length;c++){
@@ -1004,7 +1302,7 @@
               // 已经选中的不要再点一次 —— 真机的 .check_answer 不会自己取消，
               // 但复现页/部分版本是 toggle，点两次等于没选。统一在这里挡掉。
               if(L && ch.indexOf(L)>=0 && !_isChecked(grp.spans[c])){
-                try{ grp.spans[c].click(); clicked=true; }catch(_){}
+                try{ ksnTap(grp.spans[c]); clicked=true; }catch(_){}
               }
             }
           }
@@ -1025,7 +1323,7 @@
                 if(txt.indexOf(target)>=0){ if(!exact){ bi=c2; bl=999999; } }
                 else if(target.indexOf(txt)>=0 && txt.length>bl && !exact){ bi=c2; bl=txt.length; }
               }
-              if(bi>=0 && !_isChecked(grp.spans[bi])){ try{ grp.spans[bi].click(); clicked=true; }catch(_){} }
+              if(bi>=0 && !_isChecked(grp.spans[bi])){ try{ ksnTap(grp.spans[bi]); clicked=true; }catch(_){} }
             }
           }
           if(clicked){ _handled=true; _filled++; }
@@ -1062,19 +1360,38 @@
           if(boxes.length===vals.length){
             // 空数 == 答案数 → 一一对应（最常见、也最安全的形态）
             for(var bi2=0;bi2<boxes.length;bi2++){
-              try{ setNativeValue(boxes[bi2], vals[bi2]); _filled++; }catch(_){}
-            }
+              try{ setNativeValue(boxes[bi2], vals[bi2]); _filled++; }catch(_){} }
             setMsg("填空 "+vals.length+" 空已逐个填入");
             return _filled;
           }
-          if(boxes.length===1 && vals.length>=1){
+          if(boxes.length===1){
             // 只有一个输入框：整段答案进去（简答题就是这种）
             try{ setNativeValue(boxes[0], vals.join(" ")); _filled++; }catch(_){}
             return _filled;
           }
           if(vals.length===1 && boxes.length>1){
-            // 一个答案、多个框：只填第一个，不复制（复制会把卷面搞脏）
-            try{ setNativeValue(boxes[0], vals[0]); _filled++; }catch(_){}
+            // ------------------------------------------------------------
+            // 一个答案、多个空 —— 这正是用户反馈的「12 题有多个空位，
+            // 答案只写在第一个空」。
+            //
+            // 两种成因，要分开处理：
+            //   a) 答案本身是**多段**（模型用换行/分号/|| 分隔了各空）
+            //      → 拆开逐空填
+            //   b) 答案确实只有一段（模型只答出一个空）
+            //      → 那也不能硬塞第一空就算完。填第一空 + 明确报「只覆盖 1/N」，
+            //        让人知道后面几空没填，浮层里也看得到。
+            // ------------------------------------------------------------
+            var parts=splitBlankParts(vals[0]);
+            if(parts.length>1 && parts.length<=boxes.length){
+              for(var pk=0;pk<parts.length;pk++){
+                try{ setNativeValue(boxes[pk], parts[pk]); _filled++; }catch(_){}
+              }
+              setMsg("填空：答案拆成 "+parts.length+" 段，已填 "+parts.length+"/"+boxes.length+" 空");
+              return _filled;
+            }
+            // 拆不开 → 只填第一空，但把「只填了 1/N」说清楚
+            try{ setNativeValue(boxes[0], parts[0]||vals[0]); _filled++; }catch(_){}
+            setMsg("填空：只有 1 个答案但有 "+boxes.length+" 空 → 仅填第 1 空");
             return _filled;
           }
           // 空数与答案数都对不上 → 拒绝填写，打日志留痕
@@ -1257,7 +1574,11 @@
       try{
         var r = BRIDGE.ksnAnswer(ksnContextPrefix()+batchText(lastQuestions));
         var handle=function(res){
+          // 先把引擎给的答案摆到浮层上：答不准时人可以照着点，不用翻 logcat
+          try{ ksnShowAnswers(_ovExtract(res), "模型/题库返回", res); }catch(_){}
           var msg = fillAnswers(res);
+          // 把「填了几处」也补到浮层上，人能立刻判断这页到底自动填成功没有
+          try{ ksnShowAnswers(_ovExtract(res), msg, res); }catch(_){}
           ksnRememberQA(res);
           dumpToBackend("answers", {questions:batchText(lastQuestions), answerResult:msg, raw:res});
           setMsg(msg+" (native Agnes ✓)");
@@ -1476,14 +1797,26 @@
     return null;
   }
   var answeredKey="";
+  var _diagTicks=0;
   setInterval(function(){
-    if(!ksnOn) return;
+    if(!ksnOn){
+      // 每 5 秒说一次「我还关着」，否则页面看起来在空转
+      if((_diagTicks++ % 5)===0) ksnDiag("loop: ksnOn=false, 等原生放行");
+      return;
+    }
     if(window.__ksnSubmitted) return;   // 已 交 卷 → 不 再 扫 题/重 答/重 提 交
     var kind=pageKind();
-    if(kind && autoGate(kind)){
+    if(!kind){ if((_diagTicks++ % 5)===0) ksnDiag("loop: pageKind=null"); return; }
+    if(!autoGate(kind)){ if((_diagTicks++ % 5)===0) ksnDiag("loop: autoGate("+kind+")=false"); return; }
+    {
+      try{
       applyDateOverride();
       var qs=scan();
       var key=kind+"|"+qs.map(function(q){return q.idx+":"+(q.stem||"").length;}).join(",");
+      // 诊断：把扫到的题数和指纹打出来。
+      // 「扫到 0 题」和「扫到题但答案填不进去」是两种完全不同的故障，
+      // 之前没有这条日志，两者在 logcat 里长得一模一样。
+      if((_diagTicks++ % 3)===0) ksnDiag("loop: scanned="+qs.length+" len="+(qs[0]?qs[0].stem.length:0)+" type="+(qs[0]?qs[0].type:"-"));
       if(key!=="" && key!==answeredKey){
         answeredKey=key;
         doScan();
@@ -1498,6 +1831,11 @@
             }
           });
         }
+      }
+      }catch(e){
+        // 主循环原来是裸的，任何异常都会被 setInterval 静默吞掉，
+        // 表现就是「引擎完全不动作、日志里一条都没有」。这里必须留痕。
+        ksnDiag("loop EXCEPTION: "+(e&&e.message?e.message:e));
       }
     }
   },1500);   // 1.5s 主 循 环 (原 3s): 开 页 后 第 一 题 也 快 答; 串 联 已 加 速, 主 循 环 只 做 兜 底 去 重

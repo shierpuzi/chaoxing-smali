@@ -128,6 +128,7 @@ const sandbox =
   qbox + '\n' +
   deps + '\n' +
   'var setMsg=function(){};\n' +
+  'var ksnTap=function(el){ if(el&&el.click) el.click(); };\n' +
   'var dumpToBackend=function(){};\n' +
   'var _scanDumped={};\n' +
   'var __fn=' + autoBody + ';\n' +

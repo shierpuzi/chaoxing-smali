@@ -218,13 +218,33 @@ public class KsnAgnes {
       return true;
     }
     if(t.contains("judge")||t.contains("判断")||t.contains("对错")) return true;  // 判断题任何值都交给 app.js 判对错
-    // 选择题：必须能解析出选项字母，否则这条答案就是废值
-    for(int i=0;i<v.length();i++){
-      char c=v.charAt(i);
-      if(c>='A' && c<='H') return true;
-      if(c>='a' && c<='h') return true;
+    // 选择题：答案必须是**纯字母串**（允许常见分隔符），否则就是废值。
+    //
+    // 旧实现是「文本里含任意一个 A-H 字母就 return true」，太宽了：
+    // 实测题库返回 "Int32 String" 和 "select student ... inner join ..." 都通过了
+    // —— 因为里面随便就带个 c/d/e。这些值一路放行到 app.js，再被
+    // _ansUsableForChoice 拒掉，结果就是「已取到答案但未填进去」，卷面全空。
+    //
+    // 正确判据：剥掉分隔符和常见前缀后，剩下的必须全由 A-H 组成。
+    String s=v;
+    // 去掉「答案：」「选」这类前缀
+    s=s.replaceAll("^(?i)(?:正确)?(?:答案|选项)\\s*[:：]?\\s*","");
+    s=s.replaceAll("^(?i)选\\s*","");
+    // 去掉包裹括号
+    s=s.replaceAll("^[（(【\\[]\\s*","").replaceAll("\\s*[）)】\\]]$","");
+    if(s.length()==0) return false;
+    int letters=0, others=0;
+    for(int i=0;i<s.length();i++){
+      char c=s.charAt(i);
+      if(c>='A' && c<='H'){ letters++; continue; }
+      if(c>='a' && c<='h'){ letters++; continue; }
+      // 分隔符：逗号/顿号/分号/斜杠/竖线/空格/加号
+      if(c==','||c=='，'||c=='、'||c==';'||c=='；'||c=='/'||c=='|'||c=='+'||c=='＋'
+         ||c==' '||c=='\t'){ continue; }
+      others++;
     }
-    return false;
+    // 必须至少一个字母，且**不允许任何非字母其它字符**
+    return letters>0 && others==0;
   }
   /** 拆 批: app.js 的 batchText() 用 "\n\n" 连 题 块, 每 块 形 如 "[idx] (type) 题干" (不可变 宽 度) */
   private static String[] splitBatch(String text){
@@ -295,19 +315,49 @@ public class KsnAgnes {
     String url=fullApi(x);
     Log.i("KSN-AGNES","ask apiLen="+(x.api==null?-1:x.api.length())+" keyLen="+(x.key==null?-1:x.key.length())+" model="+(model==null?"":model)+
       " url="+(url.length()>0?(url.substring(0,Math.min(50,url.length()))):"<EMPTY>")+" ctx="+(ctx==null?"null":ctx.getClass().getSimpleName()));
+    // 再压一句到 user 消息末尾。
+    // 只靠 system prompt 约束不住：实测模型会回整段解释性英文
+    // （"We need answer Chinese multi. Need know ROS? ..."），
+    // app.js 的 tryParseAnswers 拿不到 JSON → 一题都填不进去。
+    // 模型对「最后一条消息的最后一句」最敏感，所以补在这里。
+    String tail="\n\n只回 JSON，不要解释、不要代码块、不要复述题目：{\"answers\":[{\"qid\":\"q0\",\"value\":\"...\"}]}";
+    String userText=text+tail;
     String body;
     if(isResponses(x)){
       body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature+",\"max_output_tokens\":"+x.maxTokens
-        +",\"input\":[{\"role\":\"system\",\"content\":"+json(SYS)+"},"
-        +"{\"role\":\"user\",\"content\":"+json(text)+"}]}";
+        +",\"input\":[{\"role\":\"system\",\"content\":"+json(SYS)+"}"
+        +",{\"role\":\"user\",\"content\":"+json(userText)+"}]}";
     } else {
       body="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature
         +",\"max_tokens\":"+x.maxTokens+",\"reasoning_effort\":\""+esc(reason)+"\""
-        +",\"messages\":[{\"role\":\"system\",\"content\":"+json(SYS)+"},"
-        +"{\"role\":\"user\",\"content\":"+json(text)+"}]}";
+        +",\"response_format\":{\"type\":\"json_object\"}"
+        +",\"messages\":[{\"role\":\"system\",\"content\":"+json(SYS)+"}"
+        +",{\"role\":\"user\",\"content\":"+json(userText)+"}]}";
     }
     String r=doPost(url, x.key, body, 60000);
+    // response_format 不是所有端点都支持（有的返回 400 unsupported parameter）。
+    // 失败就退成不带它的请求，绝不因为一个可选参数把整题丢掉。
+    if(!isResponses(x) && needRetryWithoutFormat(r)){
+      Log.i("KSN-AGNES","response_format 被拒, 去掉重试");
+      String body2="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature
+        +",\"max_tokens\":"+x.maxTokens+",\"reasoning_effort\":\""+esc(reason)+"\""
+        +",\"messages\":[{\"role\":\"system\",\"content\":"+json(SYS)+"}"
+        +",{\"role\":\"user\",\"content\":"+json(userText)+"}]}";
+      r=doPost(url, x.key, body2, 60000);
+    }
     return isResponses(x)? parseResponses(r) : extract(r);
+  }
+
+  /** 判断是不是「因为 response_format 被拒」而失败。
+   *  只在明确的参数错误上重试，网络/鉴权错误不重试（重试也没用，还多花钱）。 */
+  private static boolean needRetryWithoutFormat(String r){
+    if(r==null) return false;
+    String s=r;
+    if(s.startsWith("ERR:")) return false;
+    String low=s.toLowerCase();
+    // 典型的参数不支持
+    return (low.contains("response_format")||low.contains("unsupported")||low.contains("invalid_request"))
+           && s.length()<2000;   // 正常答案不会含这些词，且不会这么短
   }
 
   private static String askWithImage(Context ctx, String text, String b64, String model){
