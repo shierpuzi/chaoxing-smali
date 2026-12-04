@@ -90,6 +90,25 @@ public class KsnSettingsActivity extends Activity {
             Toast.makeText(KsnSettingsActivity.this, r, Toast.LENGTH_LONG).show();
             refreshBridgeRow();
         }});
+        // ---- 模拟进入考试页 ----
+        // 真实考试一场就没了 (考完或被测试消耗掉之后就没有考试页可测),
+        // 但答题逻辑必须能验证。这里给三个入口:
+        //   1) 客户端 WebView —— 走真实渲染路径 (同进程 startActivity,
+        //      不受 exported=false 限制), KSN 会正常注入
+        //   2) 系统浏览器 —— 只看页面结构, 不注入
+        //   3) hosts 说明 —— 最接近真机, 需 root
+        addButton(bcard,"模拟进入考试页 (客户端 WebView)", new View.OnClickListener(){ @Override public void onClick(View v){
+            com.ka.ksn.KsnExamSim.run(KsnSettingsActivity.this, null, false);
+        }});
+        addButton(bcard,"模拟考试页 → 系统浏览器 (不注入)", new View.OnClickListener(){ @Override public void onClick(View v){
+            com.ka.ksn.KsnExamSim.run(KsnSettingsActivity.this, null, true);
+        }});
+        addButton(bcard,"复现页该用什么 URL / hosts 怎么配", new View.OnClickListener(){ @Override public void onClick(View v){
+            new AlertDialog.Builder(KsnSettingsActivity.this)
+                .setTitle("考试页复现 · 接入说明")
+                .setMessage(com.ka.ksn.KsnExamSim.hostsHint())
+                .setPositiveButton("关闭",null).show();
+        }});
         // 1s 轮 询 状 态 行 (onPause 停)
         bridgePoll=new android.os.Handler(android.os.Looper.getMainLooper());
         bridgePollR=new Runnable(){ @Override public void run(){

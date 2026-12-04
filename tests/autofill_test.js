@@ -121,7 +121,7 @@ for (let k = b2; k < appSrc.length; k++) {
 const autoBody = appSrc.slice(autoStart, e2).replace('window.__ksnAutoFill=', '');
 
 // 依赖：选项识别 + 题型 + 图片
-const deps = ['qOptionEls', 'qOptionLetter', 'qOptionText', 'qtype', 'imgDataURLs']
+const deps = ['qOptionEls', 'qOptionElsByStructure', 'qOptionLetter', 'qOptionText', 'qtype', 'imgDataURLs']
   .map(grabFunc).filter(Boolean).join('\n');
 
 const sandbox =

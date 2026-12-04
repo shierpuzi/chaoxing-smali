@@ -158,7 +158,7 @@ class Doc {
 }
 
 // ---------------------------------------------------------------- 沙箱
-const DEPS = ['qOptionEls', 'qOptionLetter', 'qOptionText', 'qtype', 'imgDataURLs', '_normText',
+const DEPS = ['qOptionEls', 'qOptionElsByStructure', 'qOptionLetter', 'qOptionText', 'qtype', 'imgDataURLs', '_normText',
               'cleanStem', '_isChoiceType', 'validForChoice'].map(grabFunc).filter(Boolean).join('\n');
 
 const autoStart = appSrc.indexOf('window.__ksnAutoFill=function(answers){');
@@ -180,7 +180,7 @@ const sandbox =
   'var dumpToBackend=function(){};\n' +
   'var _scanDumped={};\n' +
   'var __fn=' + autoBody + ';\n' +
-  'return {fill:__fn, qtype:(typeof qtype!=="undefined"?qtype:null), cleanStem:(typeof cleanStem!=="undefined"?cleanStem:null)};';
+  'return {fill:__fn, qtype:(typeof qtype!=="undefined"?qtype:null), cleanStem:(typeof cleanStem!=="undefined"?cleanStem:null), qOptionEls:(typeof qOptionEls!=="undefined"?qOptionEls:null), qOptionLetter:(typeof qOptionLetter!=="undefined"?qOptionLetter:null), qOptionText:(typeof qOptionText!=="undefined"?qOptionText:null)};';
 
 const makeSandbox = new Function('document', 'window', 'setNativeValue', 'setMsg', 'CFG', sandbox);
 
@@ -418,10 +418,13 @@ console.log('\n=== 7) 空数与答案数不符 → 拒绝乱填 ===');
   check('返回 0', n === 0, 'ret=' + n);
 }
 
-console.log('\n=== 8) 题数与答案数不符时不能按序错位 ===');
+console.log('\n=== 8) 题干对不上时靠 qid 对齐，不按序错位 ===');
 {
+  // 关键背景：生产链路里答案**通常没有 stem**。
+  // KsnAgnes.java 只有「题库全命中」(:188) 才带 stems，部分命中(:185)
+  // 和纯模型路径 buildAnswersJson(merged) 都不带。
+  // 所以必须靠 qid 对齐（qid 由 scan() 按 DOM 顺序生成，后端按同一顺序回填）。
   const doc = new Doc();
-  // 3 题同屏，但只给 2 个答案且题干都对不上
   const q1 = mkExamQ(doc, { stem: '甲题', num: 1 });
   const q2 = mkExamQ(doc, { stem: '乙题', num: 2 });
   const q3 = mkExamQ(doc, { stem: '丙题', num: 3 });
@@ -429,8 +432,209 @@ console.log('\n=== 8) 题数与答案数不符时不能按序错位 ===');
     { qid: 'q0', value: 'B', stem: '完全无关的题干之一' },
     { qid: 'q1', value: 'C', stem: '完全无关的题干之二' }
   ]);
-  const got = [clicked(q1), clicked(q2), clicked(q3)].join('|');
-  check('题干对不上 → 一题都不点（不错位）', got === '||', 'got=' + got);
+  check('q0 → 第1题 B', clicked(q1) === 'B', 'got=' + clicked(q1));
+  check('q1 → 第2题 C', clicked(q2) === 'C', 'got=' + clicked(q2));
+  check('没有答案的第3题留空', clicked(q3) === '', 'got=' + clicked(q3));
+  check('B 没有串到第2题（不错位）', clicked(q2) !== 'B', 'got=' + clicked(q2));
+}
+
+console.log('\n=== 8b) 答案完全不带 stem（真实模型路径）也能填 ===');
+{
+  const doc = new Doc();
+  const q1 = mkExamQ(doc, { stem: '第一题', num: 1 });
+  const q2 = mkExamQ(doc, { stem: '第二题', num: 2 });
+  const q3 = mkExamQ(doc, { stem: '第三题', num: 3 });
+  const n = build(doc).fill([
+    { qid: 'q0', value: 'B' },
+    { qid: 'q1', value: 'A' },
+    { qid: 'q2', value: 'D' }
+  ]);
+  check('无 stem 也能填满 3 题', n === 3, 'ret=' + n);
+  check('第1题=B 第2题=A 第3题=D',
+    clicked(q1) === 'B' && clicked(q2) === 'A' && clicked(q3) === 'D',
+    [clicked(q1), clicked(q2), clicked(q3)].join('|'));
+}
+
+console.log('\n=== 8c) 题数比页面少时，多出来的题留空，不错位 ===');
+{
+  const doc = new Doc();
+  const q1 = mkExamQ(doc, { stem: '甲', num: 1 });
+  const q2 = mkExamQ(doc, { stem: '乙', num: 2 });
+  const q3 = mkExamQ(doc, { stem: '丙', num: 3 });
+  build(doc).fill([{ qid: 'q0', value: 'C' }]);
+  check('只有 q0 → 只填第1题', clicked(q1) === 'C', 'got=' + clicked(q1));
+  check('第2/3题不填（不猜）', clicked(q2) === '' && clicked(q3) === '',
+    [clicked(q2), clicked(q3)].join('|'));
+}
+
+console.log('\n=== 9) 真机考试页结构：无私有 class，靠结构识别 ===');
+{
+  // 复刻真机 dump（work/exam_capture/dump_183849.xml 多选题第10题）：
+  //   标记 / 多选题（共4题,20.0分）/ 10. /（5.0分）/ 题干
+  //   View 行容器 > [TextView "A", TextView "src文件夹"]  ← 字母与正文是两个节点
+  // 整棵树**没有任何** orichoice / answerBg / choose class。
+  const doc = new Doc();
+  const box = doc.createElement('div');
+  box.className = '';                       // 故意不给 class
+  box.text = '';
+
+  const mark = doc.createElement('span');
+  mark.text = '标记';
+  box.appendChild(mark);
+  const hdr = doc.createElement('span');
+  hdr.text = '多选题 （共4题，20.0分）';
+  box.appendChild(hdr);
+  const qn = doc.createElement('span');
+  qn.text = '10.';
+  box.appendChild(qn);
+  const score = doc.createElement('span');
+  score.text = '（5.0分）';
+  box.appendChild(score);
+  const stem = doc.createElement('div');
+  stem.text = '创建功能包demo后，demo下自动生成以下哪些文件和文件夹？';
+  box.appendChild(stem);
+
+  const opts = [['A', 'src文件夹'], ['B', 'build文件夹'],
+                ['C', 'CMakeLists.txt'], ['D', 'package.xml']];
+  const rowEls = [];
+  for (const [L, T] of opts) {
+    const row = doc.createElement('div');
+    row.className = '';                     // 行容器也没有 class
+    const lt = doc.createElement('span');
+    lt.text = L;                            // 裸字母，无点号
+    row.appendChild(lt);
+    const tx = doc.createElement('span');
+    tx.text = T;
+    row.appendChild(tx);
+    box.appendChild(row);
+    rowEls.push(row);
+  }
+  doc.body.appendChild(box);
+
+  const sb = build(doc);
+
+  // 1) 结构识别要能把 4 个选项找出来
+  const found = sb.qOptionEls ? sb.qOptionEls(box) : null;
+  check('结构识别找到 4 个选项', found && found.length === 4,
+    'got=' + (found ? found.length : 'null'));
+
+  // 2) 字母要从独立的叶子节点里取
+  if (found && sb.qOptionLetter) {
+    const ls = found.map(e => sb.qOptionLetter(e)).join('');
+    check('字母读成 ABCD', ls === 'ABCD', 'got=' + JSON.stringify(ls));
+    // 3) 正文要去掉字母前缀
+    if (sb.qOptionText) {
+      const tx = sb.qOptionText(found[0]);
+      check('选项正文 = src文件夹', tx === 'src文件夹', 'got=' + JSON.stringify(tx));
+    }
+  }
+
+  // 4) 端到端：给 "AC" 必须点中 A 和 C
+  if (sb.fill) {
+    const n = sb.fill([{ qid: 'q0', value: 'AC' }]);
+    const got = rowEls.map((r, i) => r._clicked > 0 ? 'ABCD'[i] : '').join('');
+    check('多选 AC → 点中 A 和 C', got === 'AC', 'got=' + JSON.stringify(got));
+    check('返回值 > 0', n > 0, 'ret=' + n);
+  }
+}
+
+console.log('\n=== 10) 题干清洗不误删正文容器（BUG-4 防回归）===');
+{
+  // [class*=mark] / [class*=header] 这类子串匹配会误删
+  // markdown-body / question-headerless 这种正常容器，导致题干消失。
+  for (const cls of ['markdown-body', 'question-headerless', 'remark-text', 'score-box2']) {
+    const doc = new Doc();
+    const q = doc.createElement('div');
+    q.className = 'singleQuesId';
+    const body = doc.createElement('div');
+    body.className = cls;
+    body.text = '这是题干正文' + cls;
+    q.appendChild(body);
+    doc.body.appendChild(q);
+    const got = build(doc).cleanStem ? build(doc).cleanStem(q) : '';
+    check('不误删 .' + cls, got.indexOf('这是题干正文') >= 0, JSON.stringify(got.slice(0, 50)));
+  }
+}
+
+console.log('\n=== 11) 真实考试页 HTML（实测 class）：.answerList/.No/.answerInfo ===');
+{
+  // 复刻 work/REAL_DOM.md §10 的真实 HTML：
+  //   <div class="answerMain questionWrap singleQuesId">
+  //     <input name="typeName123" value="多选题">
+  //     <div class="answerList radioList mulChoice" name="A">
+  //       <span class="No">A</span>
+  //       <div class="answerInfo"><div class="cc"><p>src文件夹</p></div></div>
+  //     </div>
+  //   </div>
+  function mkRealOpt(doc, list, L, text){
+    const row = doc.createElement('div');
+    row.className = 'answerList radioList';
+    row.setAttribute('name', L);
+    const no = doc.createElement('span');
+    no.className = 'No';
+    no.text = L;                       // 裸字母，无点号
+    row.appendChild(no);
+    const ai = doc.createElement('div');
+    ai.className = 'answerInfo';
+    const cc = doc.createElement('div');
+    cc.className = 'cc';
+    const p = doc.createElement('p');
+    p.text = text;
+    cc.appendChild(p);
+    ai.appendChild(cc);
+    row.appendChild(ai);
+    list.appendChild(row);
+    return row;
+  }
+
+  const doc = new Doc();
+  const box = doc.createElement('div');
+  box.className = 'answerMain questionWrap singleQuesId';
+  const tname = doc.createElement('input');
+  tname.attrs.name = 'typeName999';
+  tname.attrs.value = '多选题';
+  box.appendChild(tname);
+  const stem = doc.createElement('div');
+  stem.className = 'tit';
+  const h3 = doc.createElement('h3');
+  h3.text = '创建功能包demo后，demo下自动生成以下哪些文件和文件夹？';
+  stem.appendChild(h3);
+  box.appendChild(stem);
+
+  const list = doc.createElement('div');
+  box.appendChild(list);
+  const rows = [
+    mkRealOpt(doc, list, 'A', 'src文件夹'),
+    mkRealOpt(doc, list, 'B', 'build文件夹'),
+    mkRealOpt(doc, list, 'C', 'CMakeLists.txt'),
+    mkRealOpt(doc, list, 'D', 'package.xml'),
+    mkRealOpt(doc, list, 'E', 'include文件夹'),
+    mkRealOpt(doc, list, 'F', 'srv文件夹')          // 实测有 6 选项 A-F
+  ];
+  doc.body.appendChild(box);
+  const sb = build(doc);
+
+  // 题型必须直接从 input 读出来，不靠猜
+  const ty = sb.qtype ? sb.qtype('', box) : '';
+  check('题型从 input[typeName] 读出 multi', ty === 'multi', 'got=' + ty);
+
+  // 选项必须命中 .answerList，且是 6 个（A-F，不是写死 A-D）
+  const opts = sb.qOptionEls ? sb.qOptionEls(box) : [];
+  check('.answerList 命中 6 个选项', opts.length === 6, 'got=' + opts.length);
+
+  // 字母从 .No 取（裸字母）
+  const ls = opts.map(e => sb.qOptionLetter(e)).join('');
+  check('字母 = ABCDEF', ls === 'ABCDEF', 'got=' + JSON.stringify(ls));
+
+  // 正文从 .answerInfo 取，不能混进字母
+  const tx = sb.qOptionText(opts[0]);
+  check('正文 = src文件夹', tx === 'src文件夹', 'got=' + JSON.stringify(tx));
+
+  // 端到端：ACF 三个都点中
+  const n = sb.fill([{ qid: 'q0', value: 'ACF' }]);
+  const got = rows.map((r, i) => r._clicked > 0 ? 'ABCDEF'[i] : '').join('');
+  check('多选 ACF → 点中 A、C、F', got === 'ACF', 'got=' + JSON.stringify(got));
+  check('返回值 > 0', n > 0, 'ret=' + n);
 }
 
 console.log('\n' + '='.repeat(58));

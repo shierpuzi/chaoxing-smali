@@ -139,11 +139,21 @@
     var txt="";
     try{
       var clone=el.cloneNode(true);
-      // 1) 干掉已知的框架节点（标记按钮 / 表头 / 分值）——按 class 命中
+      // 1) 干掉已知的框架节点（标记按钮 / 题型表头 / 分值）——按 class 命中
+      //
+      // 注意 [class*=mark] / [class*=header] 这种**子串**匹配只作为候选，
+      // 必须再过一遍「排除表」才删：实测 markdown-body / question-headerless /
+      // remark-text / score-box2 这类正常容器会被整块误删，题干直接消失。
+      // 所以这里改成精确/前缀白名单，宁可少删也不误删。
       var junk=clone.querySelectorAll(
-        '.mark-btn,.mark,.markBtn,[class*=mark],[class*=header],[class*=Header],'+
-        '[class*=score],[class*=Score],[class*=fraction],[class*=type-label]');
-      for(var j=0;j<junk.length;j++){ try{ junk[j].remove(); }catch(_){} }
+        '.mark-btn,.mark,.markBtn,.type-label,.score-row,.question-header,'+
+        '[class*=mark-btn],[class*=markBtn],[class*=type-label],[class*=score-row]');
+      for(var j=0;j<junk.length;j++){
+        var jc=(" "+((junk[j].className&&junk[j].className.baseVal!==undefined?junk[j].className.baseVal:junk[j].className)||"")+" ").toLowerCase();
+        // 排除表：命中这些就当它是正文容器，不删
+        if(/(markdown|remark|remarkable|headerless|score-box|bookmark|marked)/.test(jc)) continue;
+        try{ junk[j].remove(); }catch(_){}
+      }
       txt=(clone.innerText||clone.textContent||"");
     }catch(_){ txt=(el.innerText||el.textContent||""); }
     // 2) 逐行过滤：空行 / 标记 / 元信息 / 表头
@@ -171,6 +181,31 @@
   //   2) 再看**容器自身的文本**（题型在子节点的「单选题 …」里）
   //   3) 都拿不到但有 >=2 个选项 → 就是选择题（默认单选）
   function qtype(t, el){
+    // ① 手机端考试页实测：题型直接在 HTML 里
+    //    input[name="typeName<qid>"][value="多选题"]
+    //    这比拿 class/题干前 60 字去猜可靠得多，所以放最前。
+    if(el && el.querySelector){
+      try{
+        var tn=el.querySelector('input[name^="typeName"]');
+        if(tn){
+          var tv=(tn.value!==undefined && tn.value!==null && tn.value!=="")
+                 ? (""+tn.value) : (""+(tn.getAttribute&&tn.getAttribute("value")||""));
+          if(tv){
+            if(/判断|对错/.test(tv))return"judge";
+            if(/多选/.test(tv))return"multi";
+            if(/单选/.test(tv))return"single";
+            if(/简答|论述|名词|填空|综合/.test(tv))return"essay";
+          }
+        }
+        // 题型 code：1=多选 2=填空（实测）
+        var tc=el.querySelector('input[name^="type"]:not([name^="typeName"])');
+        if(tc){
+          var cv=(tc.getAttribute&&tc.getAttribute("value"))||"";
+          if(cv==="1")return"multi";
+          if(cv==="2")return"essay";
+        }
+      }catch(_){}
+    }
     t=(t||"").replace(/\s+/g,"");
     if(/判断|对错/.test(t))return"judge";
     if(/单选/.test(t))return"single";
@@ -195,57 +230,139 @@
     return"unknown";
   }
 
-  // ================= 题目 / 选项 识别（按真机实测结构）=================
-  // 题目容器。前三条是**真机考试页/作业页验证过的**（来源：电脑端脚本
-  // chaoxing-free-first.user.js 的 CxQuestionHandler.parseHtml：
-  //   type 'ks'/'zy' → .questionLi     type 'zj' → .TiMu）
-  // 后面几条是 KSN 原作者在其它版本上试出来的，保留作兼容。
+  // ================= 题目 / 选项 识别 =================
+  // 优先级：**手机端实测 class** 最高，其余作兼容兜底。
+  //
+  // 真机考试页实测（work/REAL_DOM.md §0，来自 ksnDumpRealDom 的 HTML 源码级 dump）：
+  //   题目容器   .answerMain.questionWrap.singleQuesId   （另有 .ans-cc-exam）
+  //   选项容器   .answerList （多选额外带 .mulChoice），容器上有 name="A"
+  //   选项字母   .No 里是**裸字母 'A'，无点号**
+  //   选项正文   .answerInfo （内部常是 cc > p）
+  //   题型       input[name^="typeName"] 的 value 直接就是「多选题」「填空题」
+  //   标记       .asFlagBtn > span.lb
+  //
+  // 三条关键事实（决定点击成败）：
+  //   1) 字母与正文是两个节点（.No 与 .answerInfo 是兄弟）
+  //   2) 字母是裸字母，只认「必须带标点」的正则一个都匹配不到
+  //   3) 真实考试页**没有** orichoice 属性，也没有 .choose/.check/.answerBg
+  //
+  // 所以下面把实测选择器放最前，旧的网页版/作业页选择器退为兼容。
   var QBOX_SEL = [
-    ".questionLi", ".TiMu",
-    ".singleQuesId", ".wid750", ".question-item", ".exam-question",
-    ".Cy_TItle", ".mark_item", ".mark-item", "li.question",
+    ".answerMain.questionWrap", ".answerMain", ".singleQuesId", ".ans-cc-exam",
+    ".questionLi", ".TiMu", ".wid750", ".question-item", ".exam-question",
+    ".Cy_TItle", ".mark_item", "li.question",
     "[class*=singleQuesId]", "[class*=QuesItem]"
   ].join(",");
-  // 选项：有 orichoice 的 span（老结构） 或 .choose / .check（真机结构） 或 label 包着的 radio/checkbox
+
+  // ---------- 按结构识别选项（不依赖任何私有 class）----------
+  // 真机考试页 uiautomator dump 实测（work/exam_capture/）：
+  //
+  //   多选题 第10题：
+  //     TextView "A"          bounds=[98,1032][140,1099]
+  //     TextView "src文件夹"   bounds=[185,1022][1116,1109]   ← 同一行，y 区间重叠
+  //
+  // 结论：**每个选项 = 一个容器 + 两个文本节点，第一个恰好是单字母 A-H**。
+  // 这条在没有 class 信息时也能工作，作为最后一档兜底。
+  function qOptionElsByStructure(box){
+    var out=[];
+    if(!box || !box.querySelectorAll) return out;
+    var all=box.querySelectorAll("*");
+    for(var i=0;i<all.length;i++){
+      var el=all[i];
+      // 只看叶子：自身不再包元素
+      if(el.children && el.children.length) continue;
+      var t=(""+(el.textContent||"")).trim();
+      // 裸字母，或带一个标点（真机 dump 里没有点号）
+      if(!/^[A-H][.．、:：)）]?$/.test(t)) continue;
+      // 选项容器 = 往上找到「文本比这个字母更长」的那层（即已含正文），
+      // 找不到就退回父节点。限制层数，防止一路走到 body。
+      var con=el.parentNode, hop=0;
+      while(con && con!==box && hop<4){
+        var ct=(""+(con.textContent||"")).trim();
+        if(ct.length>t.length) break;
+        con=con.parentNode; hop++;
+      }
+      if(!con || con===box) con=el.parentNode||el;
+      if(out.indexOf(con)<0) out.push(con);
+    }
+    return out;
+  }
+
+  // 选项：手机端实测 .answerList 优先，其余作兼容
   function qOptionEls(box){
     var out=[];
+    // ① 手机端考试页实测：.answerList（单选/多选共用；多选额外带 .mulChoice）
+    var al=box.querySelectorAll(".answerList");
+    if(al && al.length){ return Array.prototype.slice.call(al); }
+    // ② 旧版网页结构
     var a=box.querySelectorAll("span[orichoice]");
     if(a && a.length){ return Array.prototype.slice.call(a); }
-    // .answerBg 是**真机考试页验证过的**选项容器（同一个脚本 L6076）
+    // ③ 作业页实测的选项容器
     var bg=box.querySelectorAll(".answerBg");
     if(bg && bg.length){ return Array.prototype.slice.call(bg); }
     var b=box.querySelectorAll(".Answer span.choose, .Answer .choose, span.check, .workTextWrap span.choose");
     if(b && b.length){ return Array.prototype.slice.call(b); }
-    // 再宽一档：有些页面选项就是 span.choose，没有 .Answer/.workTextWrap 祖先，也没有 check 类。
-    // 不认这一档的话，qtype 会把它判成 unknown/essay，选择题就整段被跳过。
     var b2=box.querySelectorAll("span.choose");
     if(b2 && b2.length){ return Array.prototype.slice.call(b2); }
+    // ④ 最后才按结构反推（无 class 信息时）
+    var st=qOptionElsByStructure(box);
+    if(st.length>=2) return st;
     var c=box.querySelectorAll("label input[type=radio],label input[type=checkbox]");
     if(c && c.length){ return Array.prototype.slice.call(c); }
     return out;
   }
-  // 取选项的字母：优先 orichoice，其次自身文本开头的 A/B/C/D
+  // 取选项的字母：手机端实测 .No 优先，其余作兼容
   function qOptionLetter(el){
+    // ① 手机端考试页实测：字母在 .No 里，是**裸字母 'A'（无点）**
+    try{
+      var no=el.querySelector && el.querySelector(".No");
+      if(no){
+        var nt=(""+(no.textContent||"")).trim();
+        var nm=nt.match(/^([A-Ha-h])$/) || nt.match(/^([A-Ha-h])/);
+        if(nm) return nm[1].toUpperCase();
+      }
+    }catch(_){}
+    // ② 实测：选项容器自身带 name="A"
+    var nm2=el.getAttribute && el.getAttribute("name");
+    if(nm2 && /^[A-Ha-h]$/.test((""+nm2).trim())) return (""+nm2).trim().toUpperCase();
+    // ③ 旧版：orichoice 属性
     var l=el.getAttribute && el.getAttribute("orichoice");
     if(l) return (""+l).toUpperCase();
-    // 真机考试页：字母在 .answer_p 文本前缀里（"A. xxx"）
+    // ④ 作业页：字母在 .answer_p 文本前缀里（"A. xxx"）
     var src=el;
     try{ var ap=el.querySelector && el.querySelector(".answer_p"); if(ap) src=ap; }catch(_){}
     var t=(""+(src.textContent||"")).replace(/\s+/g,"");
     var m=t.match(/^([A-Ha-h])(?![A-Za-z])/) || t.match(/^([A-Ha-h])[、.．:：)）]/);
     if(m) return m[1].toUpperCase();
-    // 再看兄弟节点里的 <b>A</b> / <i>A</i>
+    // ⑤ 兄弟节点 <b>A</b> / <i>A</i>
     var b=el.querySelector("b,i,em,strong");
     if(b){ var m2=(""+(b.textContent||"")).replace(/\s+/g,"").match(/^([A-Ha-h])/); if(m2) return m2[1].toUpperCase(); }
+    // ⑥ 最后按结构：字母是独立叶子节点（无 class 信息时）
+    //    放在最后是因为它最宽，先跑会误伤 .No / .answer_p 这类明确结构。
+    try{
+      var leafs=el.querySelectorAll("*");
+      for(var i=0;i<leafs.length;i++){
+        if(leafs[i].children && leafs[i].children.length) continue;
+        var lt=(""+(leafs[i].textContent||"")).trim();
+        if(/^[A-H][.．、:：)）]?$/.test(lt)) return lt.charAt(0).toUpperCase();
+      }
+    }catch(_){}
     return "";
   }
   // 取选项正文（去掉字母前缀），给「按文字匹配」用
   function qOptionText(el){
+    // ① 手机端考试页实测：正文在 .answerInfo（内部常是 cc > p 富文本）
+    try{
+      var ai=el.querySelector && el.querySelector(".answerInfo");
+      if(ai) return (""+(ai.textContent||"")).replace(/\s+/g," ").trim();
+    }catch(_){}
     var src=el;
     try{ var ap=el.querySelector && el.querySelector(".answer_p"); if(ap) src=ap; }catch(_){}
     var t=(""+(src.textContent||"")).replace(/\s+/g," ").trim();
-    // 真机前缀是「A.」「A、」「A)」这类，stripOptionLabel 的正则同款
-    return t.replace(/^[A-Ha-h]\s*[.．、:：)）\]]?\s*/,"").trim();
+    // 作业页前缀是「A.」「A、」「A)」这类
+    t=t.replace(/^[A-Ha-h]\s*[.．、:：)）\]]?\s*/,"").trim();
+    // 真机考试页：字母是独立节点，容器文本形如 "A src文件夹"
+    return t.replace(/^[A-H]\s+/,"").trim();
   }
   function imgDataURLs(el){
     var imgs = el? el.querySelectorAll("img") : [];
@@ -382,12 +499,68 @@
     }catch(e){ try{ dumpToBackend("realdom",{part:"error",detail:""+e}); }catch(_){}}
   }
 
+  // 按**结构**扫题：完全不知道 class 名时的兜底，考试页真正依靠的就是这条。
+  //
+  // 真机考试页 dump（work/exam_capture/dump_183849.xml）实测结构：
+  //   标记 / 多选题 （共4题，20.0分） / 10. / （5.0分） / 题干
+  //   A  src文件夹 / B  build文件夹 / C  CMakeLists.txt / …
+  //   上一题 / 下一题
+  //
+  // 注意考试页是**单题一屏**的，所以通常只会有 1 个题目区。
+  // 这里不硬找容器 class，而是：
+  //   1) 找到所有「字母叶子节点」(A-H)
+  //   2) 用它们的**最近公共祖先**当题目容器
+  //   3) 用 cleanStem 清题干、qOptionElsByStructure 取选项
+  function scanByStructure(){
+    var out=[];
+    try{
+      var leaves=[];
+      var all=document.body.querySelectorAll("*");
+      for(var i=0;i<all.length && i<6000;i++){
+        var el=all[i];
+        if(el.children && el.children.length) continue;
+        var t=(""+(el.textContent||"")).trim();
+        if(/^[A-H][.．、:：)）]?$/.test(t)) leaves.push(el);
+      }
+      if(leaves.length<2) return out;
+
+      // 最近公共祖先（限制向上层数，避免一路走到 body）
+      var anc=function(n){ var a=[],h=0; while(n && h<25){ a.push(n); n=n.parentNode; h++; } return a; };
+      var chain=anc(leaves[0]);
+      var lca=null;
+      for(var c=0;c<chain.length;c++){
+        var ok=true;
+        for(var l=1;l<leaves.length;l++){ if(!chain[c].contains || !chain[c].contains(leaves[l])){ ok=false; break; } }
+        if(ok){ lca=chain[c]; break; }
+      }
+      if(!lca || lca===document.body) return out;
+
+      var stems=cleanStem(lca);
+      var opts=qOptionElsByStructure(lca);
+      if(!stems && opts.length<2) return out;
+      var ty=qtype("", lca);
+      out.push({idx:0, type:ty==="unknown"?"single":ty,
+                stem:stems.slice(0,3000), images:imgDataURLs(lca)});
+    }catch(_){}
+    return out;
+  }
+
   function scan(){
     var items = pick(QBOX_SEL);
     var out=[];
     // 第一次扫题就把真实 DOM 结构导出来一份 —— 这是把「选择器靠猜」
     // 换成「按手机端实际结构写」的唯一可靠来源。
     try{ ksnDumpRealDom(items.length? "scan-hit-"+items.length : "scan-miss"); }catch(_){}
+
+    // 选择器全不命中时，按结构找题目容器（考试页靠这条）。
+    // 真机考试页实测（work/exam_capture/）：题目区在一个大 View 里，
+    // 由「标记 / 单选题 （共N题，M分） / 题号. / 题干 / A / 正文 / B …」组成。
+    // 我们不知道它的 class，但能靠「含 ≥2 个字母叶子节点 + 有题干文本」反推。
+    if(items.length===0){
+      var byStruct=scanByStructure();
+      if(byStruct.length) return byStruct;
+    }
+
     if(items.length===0){
       // 选择器没命中：先试试「有 orichoice 就按选项反推题目容器」
       try{ ksnDumpDom("scan-miss"); }catch(_){}
@@ -613,6 +786,31 @@
       function _optionGroups(){        var groups=[];
         // 先按「题目容器」分组（真机结构 .singleQuesId / .wid750 等）
         var boxes=Array.prototype.slice.call(document.querySelectorAll(QBOX_SEL));
+        // 选择器全不命中时（考试页就是这种情况，私有 class 未知），
+        // 用结构反推的题目容器 —— 和 scanByStructure 同一套逻辑。
+        if(!boxes.length){
+          try{
+            var leaves=[];
+            var allEl=document.body.querySelectorAll("*");
+            for(var li=0;li<allEl.length && li<6000;li++){
+              var le=allEl[li];
+              if(le.children && le.children.length) continue;
+              var lt=(""+(le.textContent||"")).trim();
+              if(/^[A-H][.．、:：)）]?$/.test(lt)) leaves.push(le);
+            }
+            if(leaves.length>=2){
+              var anc=function(n){ var a=[],h=0; while(n && h<25){ a.push(n); n=n.parentNode; h++; } return a; };
+              var chain=anc(leaves[0]);
+              for(var ci=0;ci<chain.length;ci++){
+                var okAll=true;
+                for(var lj=1;lj<leaves.length;lj++){
+                  if(!chain[ci].contains || !chain[ci].contains(leaves[lj])){ okAll=false; break; }
+                }
+                if(okAll && chain[ci]!==document.body){ boxes=[chain[ci]]; break; }
+              }
+            }
+          }catch(_){}
+        }
         // qSA 用逗号并列多个选择器时，**同一个元素会被返回多次**
         // （真机上 .wid750 和 .singleQuesId 就是同一个 div）。
         // 不去重就会分成两组 → 同一题被点两遍 → 选项开关被翻回去（实测 A 被点 2 次）。
@@ -661,7 +859,10 @@
         return groups;
       }
       function _pickAnswerFor(group, groups, allAnswers, gIdx){
-        if(allAnswers.length===1) return allAnswers[0];
+        // 只有「1 题 1 答案」才无条件给这一题。
+        // 早先只判 allAnswers.length===1，于是一屏多题+单个答案时
+        // 同一个答案被塞进每一题（实测 3 题都变成 C）。
+        if(allAnswers.length===1 && groups.length===1) return allAnswers[0];
         var stem=group.stem||"";
         var best=null, bestSc=0;
         for(var i=0;i<allAnswers.length;i++){
@@ -673,21 +874,58 @@
           }
         }
         if(best) return best;
-        // 题干完全对不上时**不要按序猜**。
-        // 原来这里有 `if(groups.length===allAnswers.length) return allAnswers[gIdx]`，
-        // 一旦题数算错（长页面漏扫），第 5 题的答案就会被填到第 3 题上，
-        // 而卷面看起来「有填」，很难发现。宁可不填。
-        if(groups.length===1 && allAnswers.length===1) return allAnswers[0];
+        // ------------------------------------------------------------
+        // qid 直通（必需，不是兜底）
+        // ------------------------------------------------------------
+        // scan() 按 DOM 顺序给每题生成 idx，后端 buildAnswersJson 又按同一
+        // 顺序回填 qid="q"+i，所以「第 gIdx 组 ↔ qid q<gIdx>」这个对应关系
+        // 是**结构上成立**的，不需要题干参与。
+        //
+        // 这一点很关键：KsnAgnes.java 里只有「题库全命中」那条路才会把
+        // stems 一路带下来（:188），部分命中（:185）和纯模型路径
+        // buildAnswersJson(merged) 都**不带 stem**。旧代码在这种情况下
+        // 靠 `groups.length===allAnswers.length → 按序返回` 才填得进去。
+        // 之前把这行删掉是为了修「题数算错导致错位」，结果把正常路径也
+        // 一起弄死了：答案没有 stem → 一题都不填。
+        //
+        // 正确做法不是删，而是**把兜底条件从「题数相等」收紧成「qid 能对上」**：
+        //   · qid 按 DOM 顺序生成，天然对齐，不会错位
+        //   · 题数算错时 qid 依然指向它生成时的那一组，仍然安全
+        // 只有在 qid 完全缺失（老格式）时才退回按序，且仅限数量相等。
+        var want="q"+gIdx;
+        for(var k=0;k<allAnswers.length;k++){
+          if(allAnswers[k] && (""+allAnswers[k].qid)===want) return allAnswers[k];
+        }
+        var anyQid=false;
+        for(var k2=0;k2<allAnswers.length;k2++){
+          if(allAnswers[k2] && allAnswers[k2].qid!=null && (""+allAnswers[k2].qid)!==""){ anyQid=true; break; }
+        }
+        if(!anyQid && groups.length===allAnswers.length) return allAnswers[gIdx]||null;
+        // 有 qid 但对不上（答案数多于页面题数之类）→ 不猜，留空
         return null;
       }
-      // 把答案里的字母提出来，但**只认纯字母**。
-      // 旧实现是 `value.toUpperCase().replace(/[^A-Z]/g,"")`，
-      // 于是模型吐的 "<title>" 被抠成 "TITLE"，里面的 E 又能匹配到 E 选项 ——
-      // 实测就是这么误点上的。现在不是纯字母就返回空串。
+      // 把答案归一成「字母串」或「原文」。
+      // 题库/模型的答案写法很多：`A,C` `A、C` `A C` `A;C` `A/C` `B.` `选B`
+      // `答案：B` `（B）`。旧实现只认「整串就是字母」，上面这些全被判非法丢弃
+      // （实测 `D. DNS服务器` 这种题库常见格式修复后反而点不中了）。
+      // 这里先剥掉前缀和分隔符，再判断是不是纯字母。
       function _lettersOf(ans){
         var s=(""+(ans&&ans.value==null?"":ans.value)).trim();
-        if(!/^[A-Ha-h]{1,8}$/.test(s)) return "";
-        return s.toUpperCase();
+        if(!s) return "";
+        // 剥常见前缀：「选」「答案」「正确答案」，以及包裹括号
+        s=s.replace(/^(?:正确)?(?:答案|选项)\s*[:：]?\s*/i,"").replace(/^选\s*/i,"");
+        s=s.replace(/^[（(【\[]\s*/,"").replace(/\s*[）)】\]]$/,"");
+        // 分隔符归一：逗号/顿号/分号/斜杠/竖线/空格 → 空
+        var t=s.replace(/[,，、;；\/|＋+\s]+/g,"");
+        // 每个字符都必须是 A-H，且至少一个；否则不是字母型答案
+        if(!t || !/^[A-Ha-h]+$/.test(t)) return "";
+        // 去重保序（"AA" → "A"）
+        var seen={}, out=[];
+        for(var i=0;i<t.length;i++){
+          var c=t.charAt(i).toUpperCase();
+          if(!seen[c]){ seen[c]=1; out.push(c); }
+        }
+        return out.join("");
       }
       // 该组的答案是「字母」还是「选项原文」？
       // 选择题两种都合法，但必须能落地：字母要在选项里存在，
@@ -736,7 +974,6 @@
                 var inner=null;
                 try{ inner=sp0.querySelector('span[data="'+key+'"]'); }catch(_){}
                 if(inner){
-                  // 已选判重：真实页面用 .check_answer / .check_answer_dx
                   if(!_isChecked(inner) && !_isChecked(sp0)){ try{ inner.click(); done=true; }catch(_){} }
                   else done=true;
                   continue;
@@ -749,10 +986,14 @@
                   done=true;
                 }
               }
-              if(done){ _handled=true; _filled++; }
+              if(done){ _handled=true; _filled++; continue; }
             }
-            continue;
-          }
+            // 落不下去就**别当成判断题处理**，往下走选择题逻辑。
+            // 题干里带「判断」二字的选择题很常见（「下列…判断正确的是」），
+            // 会被 qtype 判成 judge；如果答案是 "B"，_boolOf("B") 是 null，
+            // 旧代码在这里 continue 就把整题丢了（实测 PRE 能填 POST 变 0）。
+            // 现在落到下面的选择题分支，由字母匹配去处理。
+          } else {
           // 选择题：答案必须先过「能落地」校验，垃圾答案直接丢
           if(!_ansUsableForChoice(ans, grp)) continue;
           var ch=_lettersOf(ans);
@@ -784,10 +1025,11 @@
                 if(txt.indexOf(target)>=0){ if(!exact){ bi=c2; bl=999999; } }
                 else if(target.indexOf(txt)>=0 && txt.length>bl && !exact){ bi=c2; bl=txt.length; }
               }
-              if(bi>=0){ try{ grp.spans[bi].click(); clicked=true; }catch(_){} }
+              if(bi>=0 && !_isChecked(grp.spans[bi])){ try{ grp.spans[bi].click(); clicked=true; }catch(_){} }
             }
           }
           if(clicked){ _handled=true; _filled++; }
+          }   // end else（判断题落到这里时走选择题逻辑）
         }
         // 选项处理过了就结束，绝不再掉进「填空」分支去乱填输入框。
         // 注意返回填充数：一处都没点中时必须让调用方知道，否则会误翻页。
