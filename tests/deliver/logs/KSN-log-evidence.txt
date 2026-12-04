@@ -1,0 +1,113 @@
+# KSN 运行日志摘录（2026-12-04 实测，设备真机）
+
+来源：adb logcat，tag = KSN / KSN-TIKU / KSN-AGNES
+试卷：ROS / Linux 命令（单选 6 + 多选 4 + 填空 2 = 12 题）
+包名：com.chaoxing.mobile  pid: 32166
+
+================================================================
+【证据 1】题库命中串到别的卷子
+================================================================
+
+12-04 13:54:34.627  32166  9795 I KSN-TIKU: hit[付费库] (unknown) → <title>
+12-04 13:54:35.469  32166  9795 I KSN-AGNES: 题 库 1/10 命 中, 其 余 模 型
+
+12-04 13:55:34.684  32166  9795 I KSN-TIKU: hit[付费库] (unknown) → 肢体语言
+
+更早一轮：
+KSN-TIKU: hit[付费库] (unknown) → 躁动时给哌替啶
+KSN-TIKU: hit[付费库] (unknown) → 不可调整性
+
+★ 分析：
+  - 本卷是 ROS/Linux 命令题，命中的 "躁动时给哌替啶"（药理）、"肢体语言"（沟通课）
+    明显来自其它课程的历史题库 → 题干不匹配导致相似度乱命中。
+  - 题型一律报 (unknown)，印证 qtype() 拿不到题型。
+  - "1/10 命中" 说明只认到 10 题（实际 12 题），且命中率仅 10%。
+
+================================================================
+【证据 2】模型返回 <title> 垃圾（核心问题）
+================================================================
+
+12-04 13:54:34.628  KSN-AGNES: ask apiLen=24 keyLen=35 model=deepseek-flash url=https://api.deepseek.com/responses ctx=WebAppCommonViewer
+12-04 13:54:35.468  KSN-AGNES: code=200 len=1498
+
+12-04 13:54:35.483  KSN: DUMP {"kind":"answers", ..., "data":{
+    "questions":"[0] (unknown) 标记\n单选题 （共6题，30.0分）\n3.（5.0分）\n\n在运行所有ROS程序前要运行哪个指令？\n\n\nA\n\nrosrun\n\nB\n\nrosmsg\n\nC\n\nroscore\n\n\nD\n\nrosservice",
+    "answerResult":"已取到答案但未填进去 (10 题) · 停在本页不翻",
+    "raw":"{\"answers\":[
+        {\"qid\":\"q0\",\"value\":\"&lt;title&gt;\"},
+        {\"qid\":\"q1\",\"value\":\"\"},
+        {\"qid\":\"q2\",\"value\":\"\"},
+        {\"qid\":\"q3\",\"value\":\"\"},
+        {\"qid\":\"q4\",\"value\":\"\"},
+        {\"qid\":\"q5\",\"value\":\"\"},
+        {\"qid\":\"q6\",\"value\":\"\"},
+        {\"qid\":\"q7\",\"value\":\"\"},
+        {\"qid\":\"q8\",\"value\":\"\"},
+        {\"qid\":\"q9\",\"value\":\"\"}]}"}}
+
+★ 分析（三处铁证）：
+  1. questions 字段 = "标记\n单选题 （共6题，30.0分）\n3.（5.0分）\n\n在运行..."
+     → 题干被页面框架文字污染（根因 1）
+  2. value = "&lt;title&gt;" 即 <title>
+     → 模型把页面 <title> 标签当答案返回（根因 3）
+  3. answerResult = "已取到答案但未填进去 (10 题) · 停在本页不翻"
+     → _filled = 0，一个选项都没点中
+
+================================================================
+【证据 3】多空填空被拼成一串塞进第一个框
+================================================================
+
+第 11 题（10 空）第 1 空实际内容：
+  "srv ros::init(argc, argv, "robot_client") robot_info::robotName
+   "/set_robot_name" "123" client.call(info) "/set_robot_name"
+   callBack ros::spin() "设置姓名成功""
+
+第 12 题（6 空）第 1 空实际内容：
+  "advertise<std_msgs::String>("/chat_data", 10) chat_pub.publish(msg)
+   const std_msgs::String::ConstPtr& ros::init(argc, argv, "chat_listener");
+   subscribe("/chat_data", 10, chatCallback) ros::spin()"
+
+★ 分析：这正是 app.js:519-530 的行为——
+    把所有 answers[].value 拼成一个字符串（fv），
+    再用 document.querySelector('input,textarea,...') 取**第一个**输入框塞进去。
+    querySelector 永远返回第一个元素，多空题必然全糊在第一空。
+
+================================================================
+【证据 4】脏数据持续暂存提交
+================================================================
+
+12-04 13:54:36.074  KSN: DUMP {"kind":"xhr","url":"/exam-ans/exam/test/reVersionSubmitTestNew?classId=<班级>&courseId=<课程>&cpi=<用户>&testPaperId=<试卷>&testUserRelationId=<关系>&tempSave=true&version=1&_csign=1...","method":"POST"}
+12-04 13:54:36.151  KSN: DUMP {"kind":"xhr-resp","url":"...reVersionSubmitTestNew...","status":200,"preview":"{\"msg\":\"提交成功\",\"realRemainTime\":2271,...}"}
+
+12-04 13:55:31.037  同上（_signc=6，又一次）
+12-04 13:55:39.604  DUMP {"kind":"answers", ... "start=7" ...}
+
+★ 分析：tempSave=true 表示答案在持续暂存。修复期间的每一轮
+        错误答案都会写进卷子。建议测试时先关自动答题开关。
+
+================================================================
+【证据 5】页面结构探测
+================================================================
+
+12-04 13:54:37.047  KSN: DUMP {"kind":"net-hook","url":"fetch+XHR hooked (考试/过期 API 抓取启用)"}
+
+考试页 URL（含 exam-ans/exam/test，命中 ON_EXAM_URL）：
+  https://mooc1-api.chaoxing.com/exam-ans/exam/test/reVersionTestStartNew?
+    keyboardDisplayRequiresUserAction=1&courseId=<课程>&classId=<班级>
+    &source=0&imei=...&tId=<试卷>&id=<关系>&p=1&start=2&cpi=<用户>
+    &isphone=true&monitorStatus=0&monitorOp=-1&remainTimeParam=2280&enc=...
+
+★ 注意 start=2 / start=7 会变，说明是分页拉取题目。
+
+================================================================
+【未取到的日志】
+================================================================
+
+KSN 还会把完整记录写进应用私有目录：
+  /data/data/com.chaoxing.mobile/files/ksn_dump.jsonl
+但该包 release 签名、非 debuggable，run-as 被拒：
+  run-as: package not debuggable: com.chaoxing.mobile
+
+如需完整记录，可在设备上（有 root 或用 Shizuku）执行：
+  adb shell "su -c 'cat /data/data/com.chaoxing.mobile/files/ksn_dump.jsonl'" > ksn_dump.jsonl
+或者临时把该包改成 debuggable 后再 run-as。

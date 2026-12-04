@@ -104,6 +104,18 @@ def main():
         orig = os.path.getsize(os.path.join(DEX_DIR, d + '.dex'))
         print('      %s.dex  %d B（原 %d B，%+d）' % (d, sz, orig, sz - orig))
 
+    # 4) 版本号降回 035
+    #    smali 2.5.2 默认按 039 汇编，而原始包是 035。
+    #    Android 8.x 的 ART 只认 035，遇到 039 直接不加载这个 dex：
+    #      Zip open failed: Unrecognized version number in ...!classes8.dex: 0 3 9
+    #    表现是开屏就崩 ClassNotFoundException: com.chaoxing.mobile.AppApplication。
+    #    真机 Android 16 能跑 039，所以这个问题只在低版本设备上暴露。
+    print('[4/4] dex 版本号 → 035（Android 8.x 兼容）')
+    r = subprocess.run([sys.executable, os.path.join(ROOT, 'tools', 'dex_to_035.py')] +
+                       [os.path.join(OUT_DIR, d + '.dex') for d in TARGETS])
+    if r.returncode != 0:
+        raise SystemExit('dex 版本降级失败')
+
     print('\n[+] 回编完成，产物在 work/patched/')
     return 0
 

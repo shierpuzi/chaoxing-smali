@@ -116,13 +116,94 @@
 
   // ---------- 扫题 (含图) ----------
   function pick(sel){ return Array.prototype.slice.call(document.querySelectorAll(sel),0); }
-  function qtype(t){ t=(t||"").replace(/\s+/g,""); if(/判断|对错/.test(t))return"judge"; if(/单选/.test(t))return"single"; if(/多选/.test(t))return"multi"; if(/简答|论述|名词|填空/.test(t))return"essay"; return"unknown"; }
+
+  // ================= 题干清洗 / 题型判定 =================
+  // 真机考试页把「标记」按钮、题型表头「单选题（共6题，30.0分）」、元信息
+  // 「（5.0分）」都放在**题目容器内部**，直接 innerText 会全混进题干：
+  //   "标记\n单选题 （共6题，30.0分）\n3.（5.0分）\n\n在运行所有ROS程序前要运行哪个指令？"
+  // 后果：题库按脏题干检索 → 几乎全 miss，偶尔还串到别的课程
+  //       （实测本卷 ROS 题命中了「躁动时给哌替啶」这种药理题）。
+  //
+  // 注意必须**精确匹配**，不能用宽泛包含判断 —— 踩过的坑：
+  //   · 用 `'(' not in t[:2]` 排除元信息，把「在()条件下黄曲霉容易生长。」也杀了
+  //   · 用 `'共' not in t` 排除表头，把「公共危机具有()的特点。」也杀了
+  // 所以下面三条正则只匹配整行就是元信息/表头的情形。
+  var STEM_META    = /^[（(]\s*\d+(\.\d+)?\s*分\s*[)）]?$/;              // 整行就是「（5.0分）」
+  var STEM_HEADER  = /^(单选题|多选题|判断题|填空题|简答题|综合题|名词解释|论述题)\s*$/;
+  // 「单选题 （共6题，30.0分）」这种：题型 + 共 N 题 + 分值，全在同一行
+  var STEM_HEADER2 = /^(单选题|多选题|判断题|填空题|简答题|综合题|名词解释|论述题)/;
+  var STEM_COUNT   = /[（(]\s*共\s*\d+\s*题/;
+
+  function cleanStem(el){
+    if(!el) return "";
+    var txt="";
+    try{
+      var clone=el.cloneNode(true);
+      // 1) 干掉已知的框架节点（标记按钮 / 表头 / 分值）——按 class 命中
+      var junk=clone.querySelectorAll(
+        '.mark-btn,.mark,.markBtn,[class*=mark],[class*=header],[class*=Header],'+
+        '[class*=score],[class*=Score],[class*=fraction],[class*=type-label]');
+      for(var j=0;j<junk.length;j++){ try{ junk[j].remove(); }catch(_){} }
+      txt=(clone.innerText||clone.textContent||"");
+    }catch(_){ txt=(el.innerText||el.textContent||""); }
+    // 2) 逐行过滤：空行 / 标记 / 元信息 / 表头
+    var lines=txt.split("\n"), out=[];
+    for(var i=0;i<lines.length;i++){
+      var t=(lines[i]||"").replace(/\s+/g," ").trim();
+      if(!t) continue;
+      if(t==="标记"||t==="收起"||t==="展开") continue;
+      if(STEM_META.test(t)) continue;
+      if(STEM_HEADER.test(t)) continue;
+      // 表头行：「单选题 （共6题，30.0分）」/「单选题」+ 下一行的「（共6题…）」
+      // 只认「题型开头」或「整行就是 共N题」，不做宽泛包含 ——
+      // 否则「公共危机具有()的特点。」这类正常题干会被误杀。
+      if(STEM_HEADER2.test(t) && (STEM_COUNT.test(t) || t.length<=8)) continue;
+      if(STEM_COUNT.test(t) && t.length<=20) continue;
+      out.push(t);
+    }
+    return out.join("\n").trim();
+  }
+
+  // 题型判定。
+  // 真机考试页的题目容器**没有 data-type**，class 是 singleQuesId 这类纯英文，
+  // 旧实现只在 class 上找「单选/多选」→ 永远 unknown。所以这里:
+  //   1) 先看传入的 label（可能是 data-type）
+  //   2) 再看**容器自身的文本**（题型在子节点的「单选题 …」里）
+  //   3) 都拿不到但有 >=2 个选项 → 就是选择题（默认单选）
+  function qtype(t, el){
+    t=(t||"").replace(/\s+/g,"");
+    if(/判断|对错/.test(t))return"judge";
+    if(/单选/.test(t))return"single";
+    if(/多选/.test(t))return"multi";
+    if(/简答|论述|名词|填空|综合/.test(t))return"essay";
+    if(el){
+      var head="";
+      try{ head=((""+(el.innerText||el.textContent||""))).slice(0,120).replace(/\s+/g,""); }catch(_){}
+      if(/判断|对错/.test(head))return"judge";
+      if(/多选/.test(head))return"multi";
+      if(/单选/.test(head))return"single";
+      if(/简答|论述|名词|填空|综合/.test(head))return"essay";
+      // 兜底：有 >=2 个选项就是选择题，绝不再返回 unknown。
+      // 这一步必须排在「有输入框」之前 —— 有些题型容器里既有选项又有输入框，
+      // 先判输入框会把选择题误判成 essay。
+      try{ if(qOptionEls(el).length>=2) return "single"; }catch(_){}
+      try{
+        if(el.querySelector&&el.querySelectorAll&&
+           el.querySelectorAll('input[type=text],textarea,[contenteditable="true"],.edui-textarea').length) return "essay";
+      }catch(_){}
+    }
+    return"unknown";
+  }
 
   // ================= 题目 / 选项 识别（按真机实测结构）=================
-  // 题目容器：学通作业页是 .singleQuesId / .wid750，考试页 .TiMu 之类；都兼容
+  // 题目容器。前三条是**真机考试页/作业页验证过的**（来源：电脑端脚本
+  // chaoxing-free-first.user.js 的 CxQuestionHandler.parseHtml：
+  //   type 'ks'/'zy' → .questionLi     type 'zj' → .TiMu）
+  // 后面几条是 KSN 原作者在其它版本上试出来的，保留作兼容。
   var QBOX_SEL = [
+    ".questionLi", ".TiMu",
     ".singleQuesId", ".wid750", ".question-item", ".exam-question",
-    ".TiMu", ".Cy_TItle", ".mark_item", ".mark-item", "li.question",
+    ".Cy_TItle", ".mark_item", ".mark-item", "li.question",
     "[class*=singleQuesId]", "[class*=QuesItem]"
   ].join(",");
   // 选项：有 orichoice 的 span（老结构） 或 .choose / .check（真机结构） 或 label 包着的 radio/checkbox
@@ -130,8 +211,15 @@
     var out=[];
     var a=box.querySelectorAll("span[orichoice]");
     if(a && a.length){ return Array.prototype.slice.call(a); }
+    // .answerBg 是**真机考试页验证过的**选项容器（同一个脚本 L6076）
+    var bg=box.querySelectorAll(".answerBg");
+    if(bg && bg.length){ return Array.prototype.slice.call(bg); }
     var b=box.querySelectorAll(".Answer span.choose, .Answer .choose, span.check, .workTextWrap span.choose");
     if(b && b.length){ return Array.prototype.slice.call(b); }
+    // 再宽一档：有些页面选项就是 span.choose，没有 .Answer/.workTextWrap 祖先，也没有 check 类。
+    // 不认这一档的话，qtype 会把它判成 unknown/essay，选择题就整段被跳过。
+    var b2=box.querySelectorAll("span.choose");
+    if(b2 && b2.length){ return Array.prototype.slice.call(b2); }
     var c=box.querySelectorAll("label input[type=radio],label input[type=checkbox]");
     if(c && c.length){ return Array.prototype.slice.call(c); }
     return out;
@@ -140,8 +228,10 @@
   function qOptionLetter(el){
     var l=el.getAttribute && el.getAttribute("orichoice");
     if(l) return (""+l).toUpperCase();
-    // 学通结构里 SPAN.choose 的文本就是 "A" / "A、xxx"
-    var t=(""+(el.textContent||"")).replace(/\s+/g,"");
+    // 真机考试页：字母在 .answer_p 文本前缀里（"A. xxx"）
+    var src=el;
+    try{ var ap=el.querySelector && el.querySelector(".answer_p"); if(ap) src=ap; }catch(_){}
+    var t=(""+(src.textContent||"")).replace(/\s+/g,"");
     var m=t.match(/^([A-Ha-h])(?![A-Za-z])/) || t.match(/^([A-Ha-h])[、.．:：)）]/);
     if(m) return m[1].toUpperCase();
     // 再看兄弟节点里的 <b>A</b> / <i>A</i>
@@ -151,8 +241,11 @@
   }
   // 取选项正文（去掉字母前缀），给「按文字匹配」用
   function qOptionText(el){
-    var t=(""+(el.textContent||"")).replace(/\s+/g," ").trim();
-    return t.replace(/^[A-Ha-h]\s*[、.．:：)）]?\s*/,"").trim();
+    var src=el;
+    try{ var ap=el.querySelector && el.querySelector(".answer_p"); if(ap) src=ap; }catch(_){}
+    var t=(""+(src.textContent||"")).replace(/\s+/g," ").trim();
+    // 真机前缀是「A.」「A、」「A)」这类，stripOptionLabel 的正则同款
+    return t.replace(/^[A-Ha-h]\s*[.．、:：)）\]]?\s*/,"").trim();
   }
   function imgDataURLs(el){
     var imgs = el? el.querySelectorAll("img") : [];
@@ -214,9 +307,87 @@
     }catch(_){}
   }
 
+  // ================= 真实 DOM 导出（把「推断」换成「实测」）=================
+  // 目的：手机 App 的考试页是 WebView 渲染的 H5，和电脑网页版**不一定同构**。
+  // 之前拿电脑版脚本的选择器当依据是错的，所以这里直接把手机 WebView 里
+  // 真实存在的 DOM 结构导出到 logcat，一次看清到底有哪些 class。
+  //
+  // 只在考试/作业页触发，且每个 URL 只导一次（避免刷屏）。
+  var _domExported = {};
+  function ksnDumpRealDom(why){
+    try{
+      var key=location.href.slice(0,120)+"|"+why;
+      if(_domExported[key]) return; _domExported[key]=1;
+
+      // 1) 找「题目容器」的真实候选：把页面上重复出现的 class 统计出来。
+      //    题目容器一定是「一个 class 出现 N 次（N=题数）」或「含选项的最大块」。
+      var clsCount={};
+      var all=document.body.querySelectorAll("*");
+      for(var i=0;i<all.length && i<4000;i++){
+        var cn=all[i].className;
+        if(!cn || typeof cn!=="string") continue;
+        var parts=cn.split(/\s+/);
+        for(var j=0;j<parts.length;j++){ if(parts[j]) clsCount[parts[j]]=(clsCount[parts[j]]||0)+1; }
+      }
+      var repeat=[];
+      for(var k in clsCount){ if(clsCount[k]>=2 && clsCount[k]<=40) repeat.push([k,clsCount[k]]); }
+      repeat.sort(function(a,b){ return b[1]-a[1]; });
+
+      // 2) 定位「含最多可点击/含文字块」的容器，作为题干样本
+      var probables=["[class*=Ques]","[class*=ques]","[class*=question]","[class*=Question]",
+                     "[class*=TiMu]","[class*=timu]","[class*=Answer]","[class*=answer]",
+                     ".mark_item",".mark-item"];
+      var sel=[];
+      for(var s=0;s<probables.length;s++){
+        var n=document.body.querySelectorAll(probables[s]).length;
+        if(n) sel.push(probables[s]+"="+n);
+      }
+
+      // 3) 取样本：第一个「像题目」的块，整段 outerHTML（截断到 3000 字）
+      var sample=null, sampleSel="";
+      var trySels=[".questionLi",".TiMu",".singleQuesId",".wid750","[class*=Ques]","[class*=question]","[class*=TiMu]"];
+      for(var t=0;t<trySels.length;t++){
+        var e=document.body.querySelector(trySels[t]);
+        if(e && (e.textContent||"").length>30){ sample=e; sampleSel=trySels[t]; break; }
+      }
+
+      // 4) 选项候选：页面上带字母开头文本的最小重复元素
+      var optLike=[];
+      var spans=document.body.querySelectorAll("span,div,li,label");
+      for(var q=0;q<spans.length && optLike.length<8;q++){
+        var tx=(spans[q].textContent||"").replace(/\s+/g," ").trim();
+        if(/^[A-H]\s*[.．、:：)）]/.test(tx) && tx.length<120){
+          optLike.push((spans[q].tagName||"?")+(spans[q].className?("."+(""+spans[q].className).replace(/\s+/g,".")):"")
+                       +" attr="+(spans[q].getAttribute&&spans[q].getAttribute("orichoice")?"orichoice":"-")
+                       +" :: "+tx.slice(0,50));
+        }
+      }
+
+      var out={
+        why: why,
+        url: location.href.slice(0,200),
+        repeatClasses: repeat.slice(0,30),
+        probables: sel,
+        sampleSel: sampleSel,
+        sampleHtml: sample? (""+(sample.outerHTML||"")).slice(0,3000) : "(无)",
+        optionSamples: optLike,
+        bodyClasses: (""+(document.body.className||"")).slice(0,200)
+      };
+      // 分块打印，避免单行过长被 logcat 截断
+      dumpToBackend("realdom", {part:"summary", detail:
+        "why="+why+"\nrepeatClasses="+JSON.stringify(out.repeatClasses)+
+        "\nprobables="+out.probables.join(" ")+"\nsampleSel="+sampleSel+
+        "\noptionSamples="+out.optionSamples.join("\n  ")});
+      dumpToBackend("realdom", {part:"sample", detail: out.sampleHtml});
+    }catch(e){ try{ dumpToBackend("realdom",{part:"error",detail:""+e}); }catch(_){}}
+  }
+
   function scan(){
     var items = pick(QBOX_SEL);
     var out=[];
+    // 第一次扫题就把真实 DOM 结构导出来一份 —— 这是把「选择器靠猜」
+    // 换成「按手机端实际结构写」的唯一可靠来源。
+    try{ ksnDumpRealDom(items.length? "scan-hit-"+items.length : "scan-miss"); }catch(_){}
     if(items.length===0){
       // 选择器没命中：先试试「有 orichoice 就按选项反推题目容器」
       try{ ksnDumpDom("scan-miss"); }catch(_){}
@@ -229,19 +400,20 @@
           box=box.parentNode; hop2++;
         }
         if(best){
-          out.push({idx:0, type:qtype((""+(best.className||""))+" "+((best.textContent||"").slice(0,40))),
-                    stem:(best.innerText||best.textContent||"").trim().slice(0,3000), images:imgDataURLs(best)});
+          out.push({idx:0, type:qtype((""+(best.className||""))+" "+((best.textContent||"").slice(0,40)), best),
+                    stem:cleanStem(best).slice(0,3000), images:imgDataURLs(best)});
           if(out[0].type==="unknown") out[0].type="single";
           return out;
         }
       }
-      out.push({idx:0, type:"page", stem:(document.body.innerText||"").slice(0,8000), images:[]});
+      out.push({idx:0, type:"page", stem:cleanStem(document.body).slice(0,8000), images:[]});
       return out;
     }
     for(var i=0;i<items.length;i++){
       var el=items[i];
-      var label=(el.getAttribute("data-type")||el.className||"").replace(/\s+/g,"");
-      out.push({idx:i, type:qtype(label), stem:(el.innerText||"").trim().slice(3000?0:0,3000), images:imgDataURLs(el)});
+      // 题型优先取 data-type；没有就看容器文本（真机 class 是 singleQuesId，读不出题型）
+      var label=(el.getAttribute("data-type")||"").trim();
+      out.push({idx:i, type:qtype(label, el), stem:cleanStem(el).slice(0,3000), images:imgDataURLs(el)});
     }
     return out;
   }
@@ -330,6 +502,21 @@
   var ksnLastAnswerValid=false;   // 本 次 AI 回 填 的 答 案 是 不 是 真 的 (非 错 误); 自 动 交 卷 只 在 有 效 时 才 触 发
   function setNativeValue(el,val){ try{ var proto=el.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:(el.tagName==="INPUT"?HTMLInputElement.prototype:HTMLElement.prototype); var d=Object.getOwnPropertyDescriptor(proto,"value"); if(d&&d.set){ d.set.call(el,val); el.dispatchEvent(new Event("input",{bubbles:true})); el.dispatchEvent(new Event("change",{bubbles:true})); } else { el.value=val; } }catch(e){} }
 
+  // 归一化：去空白、去各种括号、转小写。题干/选项的模糊匹配全靠它。
+  function _normText(t){
+    return (""+(t||"")).replace(/\s+/g,"").replace(/[（）()【】\[\]{}<>《》]/g,"").toLowerCase();
+  }
+  // 判断题的真值：把「对/正确/√/true/T」归一到 true，「错/错误/×/⨯/false/F」归一到 false
+  function _boolOf(v){
+    var s=_normText(v);
+    if(!s) return null;
+    if(/^(对|正确|是|√|✓|true|t|yes|y|1)$/.test(s)) return true;
+    if(/^(错|错误|否|×|✗|✘|⨯|false|f|no|n|0)$/.test(s)) return false;
+    if(/^(对|正确|√|✓|true)/.test(s)) return true;
+    if(/^(错|错误|×|✗|✘|⨯|false)/.test(s)) return false;
+    return null;
+  }
+
   function doScan(){
     var qs=scan(); lastQuestions=qs;
     var nimg=qs.reduce(function(a,q){return a+(q.images?q.images.length:0);},0);
@@ -400,8 +587,30 @@
       function _normText(t){
         return (""+(t||"")).replace(/\s+/g,"").replace(/[（）()【】\[\]{}<>《》]/g,"").toLowerCase();
       }
-      function _optionGroups(){
-        var groups=[];
+      var groups=[];
+      function _qtypeOf(box){ try{ return qtype(box&&box.getAttribute&&box.getAttribute("data-type"), box); }catch(_){ return "unknown"; } }
+      // 选项是否已被选中。
+      // 真机考试页用 .check_answer（单选）/ .check_answer_dx（多选）
+      // —— 这是电脑端脚本 L5986-5990 用来判重的依据，比读 aria-checked 可靠。
+      // 作业页用 aria-checked="true"。两路都认。
+      function _isChecked(el){
+        try{
+          if(!el) return false;
+          if(el.querySelector && el.querySelector(".check_answer,.check_answer_dx")) return true;
+          if(el.getAttribute && el.getAttribute("aria-checked")==="true") return true;
+          var cn=(" "+(el.className||"")+" ");
+          if(/(^|\s)(check_answer|check_answer_dx|selected|checked|active|cur|on)(\s|$)/.test(cn)) return true;
+          // 往上两层也看一眼（选中态可能挂在父容器上）
+          var p=el.parentNode, hop=0;
+          while(p && hop<2){
+            var pcn=(" "+(p.className||"")+" ");
+            if(/(^|\s)(check_answer|check_answer_dx|selected|checked)(\s|$)/.test(pcn)) return true;
+            p=p.parentNode; hop++;
+          }
+        }catch(_){}
+        return false;
+      }
+      function _optionGroups(){        var groups=[];
         // 先按「题目容器」分组（真机结构 .singleQuesId / .wid750 等）
         var boxes=Array.prototype.slice.call(document.querySelectorAll(QBOX_SEL));
         // qSA 用逗号并列多个选择器时，**同一个元素会被返回多次**
@@ -464,12 +673,44 @@
           }
         }
         if(best) return best;
-        if(groups.length===allAnswers.length) return allAnswers[gIdx]||null;
-        if(groups.length===1) return allAnswers[0];
+        // 题干完全对不上时**不要按序猜**。
+        // 原来这里有 `if(groups.length===allAnswers.length) return allAnswers[gIdx]`，
+        // 一旦题数算错（长页面漏扫），第 5 题的答案就会被填到第 3 题上，
+        // 而卷面看起来「有填」，很难发现。宁可不填。
+        if(groups.length===1 && allAnswers.length===1) return allAnswers[0];
         return null;
       }
+      // 把答案里的字母提出来，但**只认纯字母**。
+      // 旧实现是 `value.toUpperCase().replace(/[^A-Z]/g,"")`，
+      // 于是模型吐的 "<title>" 被抠成 "TITLE"，里面的 E 又能匹配到 E 选项 ——
+      // 实测就是这么误点上的。现在不是纯字母就返回空串。
       function _lettersOf(ans){
-        return (""+(ans&&ans.value==null?"":ans.value)).toUpperCase().replace(/[^A-Z]/g,"");
+        var s=(""+(ans&&ans.value==null?"":ans.value)).trim();
+        if(!/^[A-Ha-h]{1,8}$/.test(s)) return "";
+        return s.toUpperCase();
+      }
+      // 该组的答案是「字母」还是「选项原文」？
+      // 选择题两种都合法，但必须能落地：字母要在选项里存在，
+      // 原文要在某个选项里能匹配上。否则整条丢弃。
+      function _ansUsableForChoice(ans, grp){
+        var val=(""+(ans&&ans.value==null?"":ans.value)).trim();
+        if(!val) return false;
+        var ch=_lettersOf(ans);
+        if(ch.length){
+          for(var i=0;i<grp.spans.length;i++){
+            var L=qOptionLetter(grp.spans[i]);
+            if(L && ch.indexOf(L)>=0) return true;
+          }
+          // 是纯字母但该题没有这个选项 → 不可用（别硬点第一个）
+          return false;
+        }
+        var target=_normText(val);
+        if(target.length<1) return false;
+        for(var j=0;j<grp.spans.length;j++){
+          var txt=_normText(qOptionText(grp.spans[j])||"");
+          if(txt && (txt===target || txt.indexOf(target)>=0 || target.indexOf(txt)>=0)) return true;
+        }
+        return false;
       }
 
       var _groups=_optionGroups();
@@ -481,12 +722,49 @@
           var grp=_groups[gi];
           var ans=_pickAnswerFor(grp, _groups, answers, gi);
           if(!ans) continue;
+          var gtype=_qtypeOf(grp.box);
+          // 判断题：值是「对/错/正确/错误/√/×」→ 点对应选项，不走字母匹配
+          if(gtype==="judge"){
+            var want=_boolOf(ans.value);
+            if(want!==null){
+              // 真机考试页的判断题是 span[data='true'|'false']（电脑端脚本 L6025 验证过），
+              // 作业页则是 aria-label「对选择」/「错选择」。两路都试。
+              var key=want?"true":"false";
+              var done=false;
+              for(var jc=0;jc<grp.spans.length && !done;jc++){
+                var sp0=grp.spans[jc];
+                var inner=null;
+                try{ inner=sp0.querySelector('span[data="'+key+'"]'); }catch(_){}
+                if(inner){
+                  // 已选判重：真实页面用 .check_answer / .check_answer_dx
+                  if(!_isChecked(inner) && !_isChecked(sp0)){ try{ inner.click(); done=true; }catch(_){} }
+                  else done=true;
+                  continue;
+                }
+                var jt=_normText(sp0.textContent||"");
+                var jr=/^(对|正确|是|√|✓|true|t)/.test(jt);
+                var jw=/^(错|错误|否|×|✗|✘|⨯|false|f)/.test(jt);
+                if((want&&jr)||(!want&&jw)){
+                  if(!_isChecked(sp0)){ try{ sp0.click(); }catch(_){} }
+                  done=true;
+                }
+              }
+              if(done){ _handled=true; _filled++; }
+            }
+            continue;
+          }
+          // 选择题：答案必须先过「能落地」校验，垃圾答案直接丢
+          if(!_ansUsableForChoice(ans, grp)) continue;
           var ch=_lettersOf(ans);
           var clicked=false;
           if(ch.length){
             for(var c=0;c<grp.spans.length;c++){
               var L=qOptionLetter(grp.spans[c]);
-              if(L && ch.indexOf(L)>=0){ try{ grp.spans[c].click(); clicked=true; }catch(_){} }
+              // 已经选中的不要再点一次 —— 真机的 .check_answer 不会自己取消，
+              // 但复现页/部分版本是 toggle，点两次等于没选。统一在这里挡掉。
+              if(L && ch.indexOf(L)>=0 && !_isChecked(grp.spans[c])){
+                try{ grp.spans[c].click(); clicked=true; }catch(_){}
+              }
             }
           }
           // 字母没匹配上 → 按选项文字匹配（模型/题库常返回中文原文）
@@ -514,51 +792,74 @@
         // 选项处理过了就结束，绝不再掉进「填空」分支去乱填输入框。
         // 注意返回填充数：一处都没点中时必须让调用方知道，否则会误翻页。
         if(_handled) return _filled;
-        // 有选项但一个都没点中 → 别翻页，留着让人/重试处理
-        if(_groups.length) return 0;
+        // 有选项组但一个都没点中（答案不可用 / 对不上）→ 别翻页，也别去填输入框
+        return 0;
       }
 
       if(!_groups.length){
 
-        // 填空/简答: 无 选项 → 找 输入 框 填入 AI 答案
-        var fv=""; for(var fxx=0;fxx<answers.length;fxx++){ fv+=" "+(answers[fxx]&&answers[fxx].value==null?"":answers[fxx].value); }
-        fv=fv.trim().replace(/^[A-Z]{1,3}[\s、,，.]*|^[0-9]+[\s、,，.]/,""); // 去 可能 的 题号/字母 前缀
-        var ta=document.querySelector('input[type=text],input:not([type]),textarea,[contenteditable="true"],.edui-textarea,[class*=answer-input],[class*=fill],[class*=blank],[class*=kong]');
-        if(ta && fv.length){ setNativeValue(ta, fv); }
-        // BUGFIX(简答题不填): 学习通简答/论述题用的是**懒加载 UEditor(iframe)**，
-        // 且答案长度常 >400 字。原逻辑 (1) 只查主文档 querySelector，
-        // (2) 还卡了 fv.length<400 -> 简答题基本永远填不进去。这里补三条通道：
-        //   a) 主文档其余可编辑区域 (含 .edui-body-container 等)
-        //   b) 同源 iframe 内的 body[contenteditable] / textarea
-        //   c) 若编辑器是「点击后才挂载」，先点一下占位区再填
-        if(fv.length){
-          try{
-            // a) 主文档：找出所有可能承载答案的可编辑块（不限长度）
-            var eds=document.querySelectorAll('textarea,[contenteditable="true"],[contenteditable=""],.edui-body-container,.edui-textarea,[class*=answer-input],[class*=fill],[class*=blank],[class*=kong]');
-            var filled=false;
-            for(var ei=0;ei<eds.length;ei++){
-              var el2=eds[ei];
-              if(el2===ta) continue;
-              if(!(el2.offsetWidth>0||el2.offsetHeight>0)) continue;
-              try{ setNativeValue(el2, fv); filled=true; _filled++; }catch(_){}
-              if(filled) break;
+        // 填空/简答：无选项 → 填输入框。
+        //
+        // BUGFIX(多空填空糊成一坨)：原实现把**所有**答案拼成一个字符串，
+        // 再用 document.querySelector(...) 取**第一个**输入框塞进去。
+        // querySelector 永远返回第一个元素 → 多空题必然全糊在第 1 空。
+        // 真机实测：第 11 题 10 个空，第 1 空里塞着 10 个答案的拼接。
+        //
+        // 现在按空逐个填，且**数量对不上就不填**（宁可空着，也不糊脏数据）。
+        var vals=[];
+        for(var fxx=0;fxx<answers.length;fxx++){
+          var one=(""+(answers[fxx]&&answers[fxx].value==null?"":answers[fxx].value)).trim();
+          if(one) vals.push(one);
+        }
+        var BOX_SEL='input[type=text],input:not([type]),textarea,[contenteditable="true"],'+
+                    '.edui-textarea,.edui-body-container,[class*=answer-input],[class*=fill],[class*=blank],[class*=kong]';
+        var boxes=Array.prototype.slice.call(document.querySelectorAll(BOX_SEL))
+                          .filter(function(b){ return (b.offsetWidth>0||b.offsetHeight>0); });
+
+        if(vals.length && boxes.length){
+          if(boxes.length===vals.length){
+            // 空数 == 答案数 → 一一对应（最常见、也最安全的形态）
+            for(var bi2=0;bi2<boxes.length;bi2++){
+              try{ setNativeValue(boxes[bi2], vals[bi2]); _filled++; }catch(_){}
             }
-            // b) iframe 富文本 (同源才能进；跨域会抛，忽略)
-            if(!filled){
-              var ifs=document.querySelectorAll('iframe');
-              for(var fi=0;fi<ifs.length;fi++){
-                try{
-                  var doc=ifs[fi].contentDocument; if(!doc) continue;
-                  var b=doc.body; if(!b) continue;
-                  if(b.getAttribute("contenteditable")||doc.designMode==="on"){
-                    b.focus(); b.innerHTML=fv.replace(/</g,"&lt;");
-                    b.dispatchEvent(new Event("input",{bubbles:true}));
-                    filled=true; _filled++; break;
-                  }
-                  var t2=doc.querySelector('textarea,[contenteditable="true"]');
-                  if(t2){ setNativeValue(t2,fv); filled=true; _filled++; break; }
-                }catch(_){ }
-              }
+            setMsg("填空 "+vals.length+" 空已逐个填入");
+            return _filled;
+          }
+          if(boxes.length===1 && vals.length>=1){
+            // 只有一个输入框：整段答案进去（简答题就是这种）
+            try{ setNativeValue(boxes[0], vals.join(" ")); _filled++; }catch(_){}
+            return _filled;
+          }
+          if(vals.length===1 && boxes.length>1){
+            // 一个答案、多个框：只填第一个，不复制（复制会把卷面搞脏）
+            try{ setNativeValue(boxes[0], vals[0]); _filled++; }catch(_){}
+            return _filled;
+          }
+          // 空数与答案数都对不上 → 拒绝填写，打日志留痕
+          setMsg("空数("+boxes.length+")与答案数("+vals.length+")不匹配 → 跳过，不糊");
+          return 0;
+        }
+
+        // 简答/论述题专用：学习通这类用的是**懒加载 UEditor(iframe)**，
+        // 而且是「点击后才挂载」，主文档里查不到输入框。
+        // 这一路只在真的找不到任何可见输入框时才走，作为最后兜底。
+        if(vals.length && !boxes.length){
+          try{
+            var text=vals.join(" ");
+            var filled=false;
+            var ifs=document.querySelectorAll('iframe');
+            for(var fi=0;fi<ifs.length;fi++){
+              try{
+                var doc=ifs[fi].contentDocument; if(!doc) continue;
+                var b=doc.body; if(!b) continue;
+                if(b.getAttribute("contenteditable")||doc.designMode==="on"){
+                  b.focus(); b.innerHTML=text.replace(/</g,"&lt;");
+                  b.dispatchEvent(new Event("input",{bubbles:true}));
+                  filled=true; _filled++; break;
+                }
+                var t2=doc.querySelector('textarea,[contenteditable="true"]');
+                if(t2){ setNativeValue(t2,text); filled=true; _filled++; break; }
+              }catch(_){ }
             }
             if(!filled) setMsg("简答/填空未找到输入框 (可能是懒加载编辑器)");
           }catch(_){ }
