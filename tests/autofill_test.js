@@ -29,6 +29,15 @@ function El(tag, attrs, text, cls) {
 El.prototype.appendChild = function (c) { c.parentNode = this; this.children.push(c); return c; };
 El.prototype.getAttribute = function (k) { return this.attrs[k] === undefined ? null : this.attrs[k]; };
 El.prototype.click = function () { this._clicked++; };
+// 真实 ksnTap 发的是 MouseEvent('click')，桩里把 click 事件算作一次点击
+El.prototype.dispatchEvent = function (ev) {
+  if (ev && ev.type === 'click') this._clicked++;
+  return true;
+};
+El.prototype.addEventListener = function () {};
+El.prototype.getBoundingClientRect = function () {
+  return { left: 0, top: 0, width: 100, height: 40, right: 100, bottom: 40 };
+};
 El.prototype.querySelectorAll = function (sel) {
   const sels = ('' + sel).split(',').map(x => x.trim()).filter(Boolean);
   const out = [];
@@ -128,9 +137,12 @@ const sandbox =
   qbox + '\n' +
   deps + '\n' +
   'var setMsg=function(){};\n' +
-  'var ksnTap=function(el){ if(el&&el.click) el.click(); };\n' +
   'var dumpToBackend=function(){};\n' +
   'var _scanDumped={};\n' +
+  // ksnTap 用源码里的真实实现（定义在 __ksnAutoFill 内部），
+  // 这里只补它依赖的外部符号。
+  'var BRIDGE=null;\n' +
+  'var ksnDiag=function(){};\n' +
   'var __fn=' + autoBody + ';\n' +
   'return __fn;';
 

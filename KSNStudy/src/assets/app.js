@@ -1096,41 +1096,65 @@
       function ksnTap(el){
         if(!el) return;
         var tapped=false;
-        // ① 原生注入真实触摸（最可靠）
+        var rc=null;
+        try{ rc=el.getBoundingClientRect?el.getBoundingClientRect():null; }catch(_){}
+        var cx=rc?(rc.left+(rc.width||0)/2):0, cy=rc?(rc.top+(rc.height||0)/2):0;
+
+        // ① 原生注入真实触摸（最可靠）。
+        //    JS 造出来的事件 isTrusted 恒为 false，页面若用可信事件判断会直接忽略；
+        //    只有系统侧注入的 MotionEvent 才是真手指。
         try{
-          if(BRIDGE && typeof BRIDGE.ksnNativeTap==="function" && el.getBoundingClientRect){
-            var r0=el.getBoundingClientRect();
-            var cx0=r0.left+(r0.width||0)/2, cy0=r0.top+(r0.height||0)/2;
-            if(cx0>0 && cy0>0){
-              BRIDGE.ksnNativeTap(cx0, cy0);
-              tapped=true;
-            }
+          if(BRIDGE && typeof BRIDGE.ksnNativeTap==="function" && cx>0 && cy>0){
+            BRIDGE.ksnNativeTap(cx, cy);
+            tapped=true;
           }
-        }catch(_){}
+        }catch(e){ ksnDiag("ksnTap native err "+e); }
+
         // ② 合成事件序列（原生注入不可用时兜底；也能触发只监听 DOM 事件的页面）
+        var mo={bubbles:true,cancelable:true,view:window,button:0,
+                clientX:cx,clientY:cy,screenX:cx,screenY:cy,pageX:cx,pageY:cy};
+        var sentTouch=false;
         try{
-          var rc=el.getBoundingClientRect?el.getBoundingClientRect():{left:0,top:0,width:0,height:0};
-          var cx=rc.left+(rc.width||0)/2, cy=rc.top+(rc.height||0)/2;
-          var mo={bubbles:true,cancelable:true,view:window,button:0,
-                  clientX:cx,clientY:cy,screenX:cx,screenY:cy,pageX:cx,pageY:cy};
-          try{
-            var mkT=function(type){
-              var t={identifier:Date.now(),target:el,clientX:cx,clientY:cy,pageX:cx,pageY:cy,screenX:cx,screenY:cy};
-              return new TouchEvent(type,{bubbles:true,cancelable:true,
-                touches:type==="touchend"?[]:[t],
-                targetTouches:type==="touchend"?[]:[t],
-                changedTouches:[t]});
+          // ⚠ 关键：changedTouches 是 sequence<Touch>，传**普通对象**会让
+          //    new TouchEvent 直接抛 TypeError：
+          //      Failed to convert value to 'Touch'
+          //    而这里原先是 try{}catch(_){} 全吞掉的 —— 于是 touch 事件
+          //    一个都没发出去，表现就是「日志说点了、卷面没反应」。
+          //    这个 bug 藏了一整轮，就因为抛错时日志里一个字都没有。
+          if(typeof Touch==="function" && typeof TouchEvent==="function"){
+            var mkTouch=function(){
+              return new Touch({identifier:Date.now()%100000, target:el,
+                clientX:cx, clientY:cy, pageX:cx, pageY:cy, screenX:cx, screenY:cy,
+                radiusX:2, radiusY:2, force:1});
             };
-            el.dispatchEvent(mkT("touchstart"));
-            el.dispatchEvent(mkT("touchend"));
-          }catch(_){}
-          try{ el.dispatchEvent(new MouseEvent("mousedown",mo)); }catch(_){}
-          try{ el.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
-          try{ el.dispatchEvent(new MouseEvent("click",mo)); }catch(_){}
+            var t1=mkTouch();
+            el.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,cancelable:true,
+              touches:[t1], targetTouches:[t1], changedTouches:[t1]}));
+            var t2=mkTouch();
+            el.dispatchEvent(new TouchEvent("touchend",{bubbles:true,cancelable:true,
+              touches:[], targetTouches:[], changedTouches:[t2]}));
+            sentTouch=true;
+          }
+        }catch(e){ ksnDiag("ksnTap touch err "+(e&&e.message?e.message:e)); }
+
+        // ③ 鼠标序列 + **只发一次 click**
+        //    原实现 MouseEvent("click") 之后又 el.click()，等于点了两下：
+        //    在只认 click 的页面上会把刚选中的又 toggle 回去（实测 6/8→4/8）。
+        //    所以这里二选一：能构造 MouseEvent 就只用它，否则退回 el.click()。
+        var sentClick=false;
+        try{
+          el.dispatchEvent(new MouseEvent("mousedown",mo)); sentClick=true;
+          el.dispatchEvent(new MouseEvent("mouseup",mo));
         }catch(_){}
-        // ③ 原生 click 兜底
-        try{ el.click(); }catch(_){}
-        return tapped;
+        if(!sentClick){
+          // MouseEvent 构造不可用 → 退回原生 click
+          try{ el.click(); }catch(_){}
+        }else{
+          try{
+            el.dispatchEvent(new MouseEvent("click",mo));
+          }catch(_){ try{ el.click(); }catch(_){ } }
+        }
+        return tapped || sentTouch;
       }
       function _optionGroups(){        var groups=[];
         // 先按「题目容器」分组（真机结构 .singleQuesId / .wid750 等）
@@ -1354,38 +1378,43 @@
           if(!ans) continue;
           var gtype=_qtypeOf(grp.box);
           // 判断题：值是「对/错/正确/错误/√/×」→ 点对应选项，不走字母匹配
+          var _judgeHandled=false;
           if(gtype==="judge"){
             var want=_boolOf(ans.value);
             if(want!==null){
               // 真机考试页的判断题是 span[data='true'|'false']（电脑端脚本 L6025 验证过），
               // 作业页则是 aria-label「对选择」/「错选择」。两路都试。
               var key=want?"true":"false";
-              var done=false;
-              for(var jc=0;jc<grp.spans.length && !done;jc++){
+              for(var jc=0;jc<grp.spans.length && !_judgeHandled;jc++){
                 var sp0=grp.spans[jc];
                 var inner=null;
                 try{ inner=sp0.querySelector('span[data="'+key+'"]'); }catch(_){}
                 if(inner){
-                  if(!_isChecked(inner) && !_isChecked(sp0)){ try{ ksnTap(inner); done=true; }catch(_){} }
-                  else done=true;
+                  if(!_isChecked(inner) && !_isChecked(sp0)){ try{ ksnTap(inner); }catch(_){} }
+                  _judgeHandled=true;
                   continue;
                 }
-                var jt=_normText(sp0.textContent||"");
+                // 选项全文是「A对」「A 正确」这种（.No 的字母 + .answerInfo 的正文），
+                // 直接用 /^(对|正确|√)/ 匹配**全文**永远不中 —— 必须先剥掉字母前缀。
+                var jt=_normText(qOptionText(sp0)||"");
+                if(!jt) jt=_normText(sp0.textContent||"").replace(/^[a-h]/,"");
                 var jr=/^(对|正确|是|√|✓|true|t)/.test(jt);
                 var jw=/^(错|错误|否|×|✗|✘|⨯|false|f)/.test(jt);
                 if((want&&jr)||(!want&&jw)){
-                  if(!_isChecked(sp0)){ try{ sp0.click(); }catch(_){} }
-                  done=true;
+                  if(!_isChecked(sp0)){ try{ ksnTap(sp0); }catch(_){} }
+                  _judgeHandled=true;
                 }
               }
-              if(done){ _handled=true; _filled++; continue; }
             }
             // 落不下去就**别当成判断题处理**，往下走选择题逻辑。
-            // 题干里带「判断」二字的选择题很常见（「下列…判断正确的是」），
-            // 会被 qtype 判成 judge；如果答案是 "B"，_boolOf("B") 是 null，
-            // 旧代码在这里 continue 就把整题丢了（实测 PRE 能填 POST 变 0）。
-            // 现在落到下面的选择题分支，由字母匹配去处理。
-          } else {
+            //
+            // 之前这里是 `} else {`，judge 分支里的 `done=false` 之后**没有任何
+            // 代码落下去** —— 整题被丢弃、返回 0（仿真实测判断题 0/2）。
+            // 现在改成显式判断：答不下去就走选择题的字母匹配。
+            if(_judgeHandled){ _handled=true; _filled++; continue; }
+            // 落到下面选择题分支
+          }
+          {
           // 选择题：答案必须先过「能落地」校验，垃圾答案直接丢
           if(!_ansUsableForChoice(ans, grp)) continue;
           var ch=_lettersOf(ans);
@@ -1420,15 +1449,27 @@
               // 但复现页/部分版本是 toggle，点两次等于没选。统一在这里挡掉。
               if(L && ch.indexOf(L)>=0 && !_isChecked(grp.spans[c]) && _tapGuardOk(grp.spans[c])){
                 try{
-                  var _el=grp.spans[c];
+                  var _el=grp.spans[c], _L=L;
                   ksnTap(_el); clicked=true;
-                  // 原生注入是异步的（runOnUiThread），立刻回读还是旧值。
-                  // 稍等一下再确认，并把这个结果报给日志 —— 这是判断
-                  // 「点击有效 / 无效」的唯一可靠依据。
+                  // 点完读回选中态，不一致就补一次。
+                  //
+                  // 为什么必须要这个闭环：
+                  //   页面若同时监听 touch 与 click、且自己不防重（仿真里的
+                  //   bind=both-naive），一次完整触摸序列会 toggle 两次 →
+                  //   看起来点了、其实被翻回去了。合成事件层面无解，
+                  //   只能「点一次 → 读回 → 不对再点一次」。
                   setTimeout(function(){
                     try{
                       var ok=_isChecked(_el);
-                      ksnDiag("afterTap "+L+" checked="+ok);
+                      if(!ok){
+                        ksnDiag("afterTap "+_L+" checked=false → 补点一次");
+                        ksnTap(_el);
+                        setTimeout(function(){
+                          try{ ksnDiag("retap "+_L+" checked="+_isChecked(_el)); }catch(_){}
+                        },300);
+                      }else{
+                        ksnDiag("afterTap "+_L+" checked=true");
+                      }
                     }catch(_){}
                   },350);
                 }catch(_){}

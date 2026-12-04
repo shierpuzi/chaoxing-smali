@@ -55,6 +55,16 @@ El.prototype.appendChild = function (c) { c.parentNode = this; this.children.pus
 El.prototype.getAttribute = function (k) { return this.attrs[k] === undefined ? null : this.attrs[k]; };
 El.prototype.setAttribute = function (k, v) { this.attrs[k] = v; };
 El.prototype.click = function () { this._clicked++; };
+// dispatchEvent：真实 ksnTap 发的是 MouseEvent('click')，
+// 桩里把 click 事件算作一次点击，这样测试跑的是真实 ksnTap 逻辑。
+El.prototype.dispatchEvent = function (ev) {
+  if (ev && ev.type === 'click') this._clicked++;
+  return true;
+};
+El.prototype.addEventListener = function () {};
+El.prototype.getBoundingClientRect = function () {
+  return { left: 0, top: 0, width: 100, height: 40, right: 100, bottom: 40 };
+};
 El.prototype.querySelectorAll = function (sel) {
   const sels = ('' + sel).split(',').map(x => x.trim()).filter(Boolean);
   const out = [];
@@ -177,9 +187,13 @@ const metaRes = (appSrc.match(/var (STEM_[A-Z0-9]+)\s*=[^;]+;/g) || []).join('\n
 const sandbox =
   qbox + '\n' + metaRes + '\n' + DEPS + '\n' +
   'var setMsg=function(){};\n' +
-  'var ksnTap=function(el){ if(el&&el.click) el.click(); };\n' +
   'var dumpToBackend=function(){};\n' +
   'var _scanDumped={};\n' +
+  // ksnTap 现在定义在 __ksnAutoFill 内部（用真实实现，测真实事件序列）。
+  // 这里只补它依赖的外部符号：BRIDGE（无原生注入）、Touch/TouchEvent、
+  // MouseEvent 由桩提供，ksnDiag 吞掉。
+  'var BRIDGE=null;\n' +
+  'var ksnDiag=function(){};\n' +
   'var __fn=' + autoBody + ';\n' +
   'return {fill:__fn, qtype:(typeof qtype!=="undefined"?qtype:null), cleanStem:(typeof cleanStem!=="undefined"?cleanStem:null), qOptionEls:(typeof qOptionEls!=="undefined"?qOptionEls:null), qOptionLetter:(typeof qOptionLetter!=="undefined"?qOptionLetter:null), qOptionText:(typeof qOptionText!=="undefined"?qOptionText:null), _isChecked:(typeof _isChecked!=="undefined"?_isChecked:null)};';
 
