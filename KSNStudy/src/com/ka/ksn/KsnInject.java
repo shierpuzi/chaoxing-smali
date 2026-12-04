@@ -399,6 +399,62 @@ public class KsnInject {
     // 当 前 webview 截 图 (View.draw → PNG base64): 公 式/图 片 题 文 本 读 不 出 → 走 视 觉 兜 底
     @JavascriptInterface
     public String ksnShot(){ try{ return KsnInject.shotB64(curActivity!=null?curActivity:KsnInject.appCtx); }catch(Throwable t){ return ""; } }
+
+    // ===== 原生点击注入 =====
+    /**
+     * 在**原生层**给 WebView 内容区的某个点注入一次真实触摸。
+     *
+     * 为什么必须走原生：
+     *   页面里的选项绑的是 touchend，而且用的是「可信事件」判断
+     *   （event.isTrusted）。JS 里 dispatchEvent 造出来的合成事件
+     *   isTrusted 恒为 false，页面直接忽略 —— 实测：
+     *       afterTap C checked=false
+     *   即点完回读还是没选中。只有从系统侧注入 MotionEvent 才被当成真手指。
+     *
+     * 参数用**页面坐标**（clientX/clientY），这里换算成屏幕坐标。
+     * 换算方式：遍历 Activity 里的 WebView，取其屏幕位置 + 页面滚动量。
+     *
+     * @return "ok" 或 "ERR:..."；调用方应回读选中态自己确认
+     */
+    @JavascriptInterface
+    public String ksnNativeTap(final float px, final float py){
+      try{
+        final android.app.Activity act = (curActivity!=null)? curActivity
+            : (KsnInject.appCtx instanceof android.app.Activity ? (android.app.Activity)KsnInject.appCtx : null);
+        if(act==null) return "ERR:no-activity";
+        act.runOnUiThread(new Runnable(){ public void run(){
+          try{
+            java.util.List<WebView> wvs=new java.util.ArrayList<WebView>();
+            findAll(act.getWindow().getDecorView(), wvs);
+            if(wvs.isEmpty()) return;
+            WebView wv=wvs.get(0);
+            // 页面坐标 → 屏幕坐标
+            int[] loc=new int[2]; wv.getLocationOnScreen(loc);
+            float scrollX=0, scrollY=0;
+            try{ scrollX=wv.getScrollX(); scrollY=wv.getScrollY(); }catch(Throwable t){}
+            // 注意 getLocationOnScreen 已在真实屏幕坐标系，页面坐标不需要再乘 density：
+            // H5 的 clientX 是 CSS 像素，WebView 内部按 devicePixelRatio 换算，
+            // 这里用 WebView 的 scale 还原。
+            float scale=wv.getScale();
+            float sx=loc[0] + px*scale - scrollX*scale;
+            float sy=loc[1] + py*scale - scrollY*scale;
+            long t0=android.os.SystemClock.uptimeMillis();
+            android.view.MotionEvent down=android.view.MotionEvent.obtain(
+                t0,t0,android.view.MotionEvent.ACTION_DOWN, sx, sy, 0);
+            android.view.MotionEvent up=android.view.MotionEvent.obtain(
+                t0,t0+60,android.view.MotionEvent.ACTION_UP, sx, sy, 0);
+            down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+            wv.dispatchTouchEvent(down);
+            wv.dispatchTouchEvent(up);
+            down.recycle(); up.recycle();
+            Log.i(TAG,"nativeTap ("+px+","+py+") → ("+sx+","+sy+") scale="+scale);
+          }catch(Throwable t){ Log.i(TAG,"nativeTap err "+t); }
+        }});
+        return "ok";
+      }catch(Throwable t){ return "ERR:"+t; }
+    }
+
     // 后 退 一 层: 交 卷 完 成 自 动 退 出 作 业 webview → 回 学 习通 列 表/上 一 页
     @JavascriptInterface
     public void ksnBack(){ try{ KsnInject.backTop(); }catch(Throwable t){} }

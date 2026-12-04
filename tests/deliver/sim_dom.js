@@ -131,24 +131,74 @@
   }
 
   // ============================================================ 事件
-  function makeEventClass() {
-    function E(type, init) {
-      init = init || {};
-      this.type = type;
-      this.bubbles = !!init.bubbles;
-      this.cancelable = !!init.cancelable;
-      this.defaultPrevented = false;
-      this._stopped = false;
-      for (var k in init) if (Object.prototype.hasOwnProperty.call(init, k) && k !== 'type') this[k] = init[k];
-    }
-    E.prototype.preventDefault = function () { this.defaultPrevented = true; };
-    E.prototype.stopPropagation = function () { this._stopped = true; };
-    E.prototype.stopImmediatePropagation = function () { this._stopped = true; };
-    return E;
+  // TouchEvent 刻意**照真实 Blink 的 WebIDL 约束**：changedTouches/touches/
+  // targetTouches 是 sequence<Touch>，传纯对象会抛 TypeError。
+  // 这条约束一旦放松，就会测不出 ksnTap 的真实缺陷（见 WEBVIEW_SIM.md §4）。
+  //
+  // 实测（Chrome/Blink）：
+  //    new TouchEvent('touchstart',{changedTouches:[{identifier:1,...}]})
+  //    → TypeError: Failed to convert value to 'Touch'.
+  //    new TouchEvent('touchstart',{changedTouches:[new Touch({...})]})  → OK
+  function Touch(init) {
+    init = init || {};
+    if (!(this instanceof Touch)) return new Touch(init);
+    if (!init.target) throw new TypeError("Failed to construct 'Touch': required member target is undefined.");
+    this.identifier = init.identifier === undefined ? 0 : init.identifier;
+    this.target = init.target;
+    this.clientX = init.clientX || 0;
+    this.clientY = init.clientY || 0;
+    this.pageX = init.pageX || 0;
+    this.pageY = init.pageY || 0;
+    this.screenX = init.screenX || 0;
+    this.screenY = init.screenY || 0;
   }
-  var TouchEvent = makeEventClass();
-  var MouseEvent = makeEventClass();
-  var Event = makeEventClass();
+  Touch.prototype.constructor = Touch;
+
+  function initEvent(self, type, init) {
+    init = init || {};
+    self.type = type;
+    self.bubbles = !!init.bubbles;
+    self.cancelable = !!init.cancelable;
+    self.defaultPrevented = false;
+    self._stopped = false;
+    // isTrusted：浏览器里 addEventListener 收到的事件一定是 true（真的），
+    // dispatchEvent 派发的一律是 false（脚本伪造）。
+    // 这里也一样：只有 trusted:true 才可信，其余都是脚本造的。
+    self.isTrusted = init.trusted === true;
+    for (var k in init) if (Object.prototype.hasOwnProperty.call(init, k) && k !== 'type') self[k] = init[k];
+  }
+  function Event(type, init) { initEvent(this, type, init); }
+  Event.prototype.preventDefault = function () { this.defaultPrevented = true; };
+  Event.prototype.stopPropagation = function () { this._stopped = true; };
+  Event.prototype.stopImmediatePropagation = function () { this._stopped = true; };
+
+  function MouseEvent(type, init) { Event.call(this, type, init); }
+  MouseEvent.prototype = Object.create(Event.prototype);
+  MouseEvent.prototype.constructor = MouseEvent;
+
+  // TouchEvent：构造函数里强制类型转换（跟浏览器一致）
+  function TouchEvent(type, init) {
+    init = init || {};
+    Event.call(this, type, init);
+    var listNames = ['touches', 'targetTouches', 'changedTouches'];
+    for (var i = 0; i < listNames.length; i++) {
+      var nm = listNames[i];
+      var seq = init[nm];
+      if (seq === undefined || seq === null) { this[nm] = []; continue; }
+      var out = [];
+      for (var j = 0; j < seq.length; j++) {
+        var t = seq[j];
+        if (!(t instanceof Touch)) {
+          throw new TypeError("Failed to construct 'TouchEvent': Failed to read the '" +
+            nm + "' property from 'TouchEventInit': Failed to convert value to 'Touch'.");
+        }
+        out.push(t);
+      }
+      this[nm] = out;
+    }
+  }
+  TouchEvent.prototype = Object.create(Event.prototype);
+  TouchEvent.prototype.constructor = TouchEvent;
 
   // ============================================================ 元素
   function El(tag, attrs, text, cls) {
@@ -228,6 +278,7 @@
     return !ev.defaultPrevented;
   };
   // 关键：跟浏览器一致 —— click() 只派发一个 click 事件，不派发 touch。
+  // 而且派发出来的事件 isTrusted=false（脚本造的），页面可以用它把合成事件挡掉。
   El.prototype.click = function () {
     this._clicked++;
     this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }));
@@ -441,24 +492,35 @@
       // 每个选项各自绑定；页面**不监听 click**（bind=touch 时），
       // 所以 el.click() 派发的 click 事件没有任何监听器 → 选中态不变。
       // 这就是真机上「返回成功但没选中」的最小复刻。
-      function fire() { page.toggle(row, allRows, q); }
+      //
+      // opts.trustedOnly=true 时，页面还额外要求 ev.isTrusted ——
+      // 复刻「H5 用可信事件把合成事件挡掉」这一层（app.js 注释里记录的实测现象）。
+      function fire(ev) {
+        if (page.trustedOnly && !(ev && ev.isTrusted)) { page.blocked++; return; }
+        page.toggle(row, allRows, q);
+      }
       if (page.bind === 'click') {
         row.addEventListener('click', fire);
       } else if (page.bind === 'touch') {
         var touching = false;
-        row.addEventListener('touchstart', function () { touching = true; });
-        row.addEventListener('touchend', function () { if (touching) { touching = false; fire(); } });
+        row.addEventListener('touchstart', function (ev) {
+          if (page.trustedOnly && !ev.isTrusted) { page.blocked++; return; }
+          touching = true;
+        });
+        row.addEventListener('touchend', function (ev) { if (touching) { touching = false; fire(ev); } });
       } else if (page.bind === 'both') {
         // touch + click 都认，且**页面自己防重**（真实 H5 的常规写法：
         // touchend 里 preventDefault，或用一个「刚刚处理过」的短标志挡掉合成 click）。
         // 这里用标志模拟；没有这个防重的页面见 both-naive。
         var guard = false;
         row.addEventListener('touchstart', function () {});
-        row.addEventListener('touchend', function () {
-          guard = true; fire();
-          setTimeout(function () { guard = false; }, 0);
+        row.addEventListener('touchend', function (ev) {
+          if (page.trustedOnly && !ev.isTrusted) { page.blocked++; return; }
+          guard = true; fire(ev);
+          if (typeof setTimeout === 'function') setTimeout(function () { guard = false; }, 0);
+          else guard = false;
         });
-        row.addEventListener('click', function () { if (!guard) fire(); });
+        row.addEventListener('click', function (ev) { if (!guard) fire(ev); });
       } else if (page.bind === 'both-naive') {
         // touch + click 都认、且**不防重**。一次完整的触摸序列
         // （touchstart/touchend + 合成 click）会 toggle 两次 → 等于没选中。
@@ -476,6 +538,10 @@
       doc: doc,
       questions: questions,
       bind: opts.bind || 'touch',
+      // 页面是否「只认可信事件」。复刻 app.js 注释 L1012-1013 记录的实测现象：
+      //   JS dispatchEvent 造的事件 isTrusted 恒 false，页面直接忽略。
+      trustedOnly: !!opts.trustedOnly,
+      blocked: 0,          // 被可信性检查挡掉的事件数（诊断用）
       current: 0,
       _cur: null,
       toggle: function (row, allRows, q) {
@@ -524,7 +590,7 @@
   }
 
   return {
-    Dom: Dom, El: El, buildExam: buildExam,
+    Dom: Dom, El: El, buildExam: buildExam, Touch: Touch,
     TouchEvent: TouchEvent, MouseEvent: MouseEvent, Event: Event,
     // 暴露给自检用
     _matchesCompound: matchesCompound

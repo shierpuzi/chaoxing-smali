@@ -94,23 +94,48 @@ for (const bind of BINDS) {
 const wrong = [];
 function need(cond, msg) { if (!cond) wrong.push(msg); }
 
-const touch = results.touch;
-const click = results.click;
+// 解析自检块：前两行是头（bind=… / new Touch() 可用=…），其后是每题一行
+function parse(text) {
+  const lines = text.split(/\r?\n/);
+  const meta = { bind: '', canTouch: null, rows: [] };
+  for (const l of lines) {
+    const m = /^bind=(\S+)/.exec(l);
+    if (m) { meta.bind = m[1]; continue; }
+    const t = /^new Touch\(\) 可用=(true|false)/.exec(l);
+    if (t) { meta.canTouch = t[1] === 'true'; continue; }
+    if (!/^\s*#/.test(l)) continue;
+    if (/填空/.test(l)) continue;                  // 填空题不计入选择类断言
+    const parts = l.trim().split(/\s{2,}/);
+    meta.rows.push({
+      num: parts[0], type: parts[1], expect: parts[2],
+      click: parts[3] || '', src: parts[4] || '', fix: parts[5] || ''
+    });
+  }
+  return meta;
+}
 
-// 1) touch 页面上：裸 .click() 全 ✘，ksnTap 全 ✔
-const touchRows = touch.split('\n').filter(l => /^#/.test(l.trim()));
-const touchClickBad = touchRows.filter(l => /✘/.test(l.split('ksnTap')[0]));
-const touchTapBad = touchRows.filter(l => /✘\s*$/.test(l.split('ksnTap')[1] || ''));
-need(touchClickBad.length === touchRows.length,
-  '1. bind=touch 下裸 .click() 应全部失败，实际失败 ' + touchClickBad.length + '/' + touchRows.length);
-need(touchTapBad.length === 0,
-  '2. bind=touch 下 ksnTap 应全部成功，实际失败 ' + touchTapBad.length);
+const P = {};
+for (const bind of BINDS) P[bind] = parse(results[bind]);
 
-// 2) click 页面上：裸 .click() 应该成功（对照：这就是桌面复现器为什么测不出）
-const clickRows = click.split('\n').filter(l => /^#/.test(l.trim()));
-const clickClickBad = clickRows.filter(l => /✘/.test(l.split('ksnTap')[0]));
-need(clickClickBad.length === 0,
-  '3. bind=click 下裸 .click() 应全部成功（对照），实际失败 ' + clickClickBad.length);
+need(P.touch.rows.length === 7, '1. 应有 7 道可测题（填空不计），实际 ' + P.touch.rows.length);
+need(P.touch.canTouch === true, '2. Blink 应支持 new Touch() 构造器');
+
+// 1) touch 页面：裸 .click() 全部失败
+const tClickOk = P.touch.rows.filter(r => /✔/.test(r.click));
+need(tClickOk.length === 0,
+  '3. bind=touch 下裸 .click() 应全部失败，实际成功 ' + tClickOk.length);
+// 2) touch 页面：ksnTap 源码版也全部失败（TouchEvent 构造抛错 → touch 分支死掉）
+const tSrcOk = P.touch.rows.filter(r => /✔/.test(r.src));
+need(tSrcOk.length === 0,
+  '4. bind=touch 下 ksnTap 源码版应**也全部失败**（普通对象当 Touch → TypeError），实际成功 ' + tSrcOk.length);
+// 3) touch 页面：修正版全部成功
+const tFixOk = P.touch.rows.filter(r => /✔/.test(r.fix));
+need(tFixOk.length === P.touch.rows.length,
+  '5. bind=touch 下 ksnTap 修正版应全部成功，实际 ' + tFixOk.length + '/' + P.touch.rows.length);
+// 4) click 页面：裸 .click() 全部成功（对照）
+const cClickOk = P.click.rows.filter(r => /✔/.test(r.click));
+need(cClickOk.length === P.click.rows.length,
+  '6. bind=click 下裸 .click() 应全部成功（对照），实际 ' + cClickOk.length + '/' + P.click.rows.length);
 
 console.log(B);
 if (wrong.length) {
@@ -120,7 +145,11 @@ if (wrong.length) {
   process.exit(1);
 }
 console.log('真实浏览器下断言全部通过：');
-console.log('  ✔ bind=touch（真机行为）：裸 .click() ' + touchRows.length + ' 道全 ✘，ksnTap 全部 ✔');
+console.log('  ✔ bind=touch（真机行为）：裸 .click() 全部 ✘ ——「日志说填了、卷面没选」被复刻');
+console.log('  ✔ bind=touch（真机行为）：ksnTap **源码版**同样全部 ✘ ← 关键新发现');
+console.log('    原因：源码把普通 JS 对象放进 changedTouches，WebIDL 要求 sequence<Touch>，');
+console.log('          new TouchEvent() 直接抛 TypeError，被 try/catch 静默吞掉 → touch 根本没发出去');
+console.log('  ✔ bind=touch（真机行为）：ksnTap 修正版（new Touch() + 单次 click）全部 ✔');
 console.log('  ✔ bind=click（对照）    ：裸 .click() 全部 ✔ → 桌面复现器测不出这个 bug');
 console.log('  → 与 verify_sim.js 的结论一致，说明那不是 DOM 桩的假象。');
 console.log(B + '\n');

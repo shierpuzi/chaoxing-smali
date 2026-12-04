@@ -102,22 +102,68 @@ const AUTOFILL = sliceAutoFill(src);
 // ------------------------------------------------------------ 点击实现变体
 // 全部只在内存里改抠出来的那份副本，**不动 KSNStudy/src**。
 const TAPS = {
-  // 「修前」：今天加 ksnTap 之前的样子 —— 选项点裸 .click()
-  before: (body) => body.replace(/ksnTap\((grp\.spans\[[a-z0-9]+\])\)/g, '__oldClick($1)'),
-  // 「现状」：app.js 现在的写法，一字不改
+  // 「现状」：app.js 现在的写法，一字不改（含 ①原生注入 ②合成事件 ③原生 click）
   now: (body) => body,
-  // 「现状 + 去重」：只删掉 ksnTap 末尾那次多余的 el.click()。
-  // ksnTap 前面已经 dispatchEvent 过 MouseEvent('click') 了，末尾再 el.click()
-  // 会让 click 监听器一次触摸里跑两次 → 多选 toggle 两次 = 取消选中。
-  tap1: (body) => body.replace(
-    /try\{ el\.dispatchEvent\(new MouseEvent\("click",mo\)\); \}catch\(_\)\{\}/,
-    'try{ el.dispatchEvent(new MouseEvent("click",mo)); }catch(_){} /* no el.click() */'
-  ).replace(/\n\s*try\{ el\.click\(\); \}catch\(_\)\{\}/, '\n        /* tap1: el.click() removed */'),
-  // 「现状 + 去重 + 判断题下放」：两处独立 bug 都修掉，看能否全绿
-  tap1judge: (body) => TAPS.judge(TAPS.tap1(body)),
+  // 「修前」：把三处 ksnTap 调用换回裸 .click()（今天加 ksnTap 之前的样子）。
+  // 用正则按形状替换，不写死行号 —— app.js 正在被别人改，行号会漂。
+  before: (body) => body
+    .replace(/ksnTap\((grp\.spans\[[a-z0-9]+\])\)/g, '__oldClick($1)')
+    .replace(/ksnTap\(_el\)/g, '__oldClick(_el)'),
+  // 「只做合成 touch」：去掉 ①原生注入，只保留 ②合成事件序列 + ③原生 click。
+  // 用来单独观察「isTrusted 不通过」这一层 —— 真机上合成事件能不能生效。
+  synthOnly: (body) => body.replace(
+    /if\(BRIDGE && typeof BRIDGE\.ksnNativeTap==="function" && el\.getBoundingClientRect\)\{/,
+    'if(false && BRIDGE && typeof BRIDGE.ksnNativeTap==="function" && el.getBoundingClientRect){'
+  ),
+  // 「合成 touch 写正确」：touch 用 new Touch() 造真 Touch 对象，click 只派发一次。
+  // 源码的 mkT 把普通对象塞进 changedTouches → WebIDL 要求 sequence<Touch> → 直接抛 TypeError。
+  touchFix: (body) => body.replace(
+    /var t=\{identifier:Date\.now\(\),target:el,clientX:cx,clientY:cy,pageX:cx,pageY:cy,screenX:cx,screenY:cy\};/,
+    'var t=new Touch({identifier:Date.now(),target:el,clientX:cx,clientY:cy,pageX:cx,pageY:cy,screenX:cx,screenY:cy});'
+  ),
+  // 「click 只派发一次」：删掉 ③ 的 el.click()（② 里已经派发过 MouseEvent("click")）
+  oneClick: (body) => body.replace(
+    /\/\/ ③ 原生 click 兜底\s*\n\s*try\{ el\.click\(\); \}catch\(_\)\{\}/,
+    '/* ③ 原生 click 已由上面的 MouseEvent("click") 代表，删掉避免双 toggle */'
+  ),
+  // 「合成两处都修（无原生注入）」：touchFix + oneClick，并去掉原生注入
+  allSynth: (body) => TAPS.synthOnly(TAPS.oneClick(TAPS.touchFix(body))),
+  // 「合成两处修 + 判断题下放」
+  full: (body) => TAPS.judge(TAPS.allSynth(body)),
   // 「诊断」：把判断题分支短路，让它落到选择题逻辑（验证判断题不动的原因）
   judge: (body) => body.replace(/if\(gtype==="judge"\)\{/, 'if(gtype==="judge"&&false){')
 };
+// ------------------------------------------------------------ 补丁完整性自检
+// app.js 正在被别人改，所以我那些「字符串替换」的补丁很可能某天就悄悄失效，
+// 失效后矩阵会全部变成同一个数字，看起来像「结论变了」，其实是补丁没打上。
+// 这里逐个补丁对比 before/after，没变动就报出来。
+function patchReport() {
+  const out = [];
+  const base = AUTOFILL;
+  const probe = (name, from, to, expectChanged) => {
+    const a = from(base);
+    const b = from(a);
+    const changed = a !== base;
+    const idempotent = a === b;
+    out.push({
+      patch: name, changed, idempotent,
+      ok: changed === expectChanged && idempotent,
+      note: changed
+        ? (idempotent ? '' : '不确定：重复应用还会继续变')
+        : '没打上（源码形状变了？）'
+    });
+  };
+  const tapCalls = /ksnTap\(grp\.spans\[|ksnTap\(_el\)/.test(base);
+  out.push({
+    patch: '源码里仍有 ksnTap 选项调用', changed: tapCalls, idempotent: true,
+    ok: tapCalls, note: tapCalls ? '' : '选项点击已不是 ksnTap，before/now 两列会重合'
+  });
+  for (const [name, expectChanged] of [['before', true], ['synthOnly', true],
+    ['touchFix', true], ['oneClick', true], ['judge', true]]) {
+    probe(name, TAPS[name], null, expectChanged);
+  }
+  return out;
+}
 
 // ------------------------------------------------------------ 沙箱
 function makeRun(tapName, opts) {
@@ -136,7 +182,7 @@ function makeRun(tapName, opts) {
 
   // TouchEvent 传 null 就是「这个 WebView 没有 TouchEvent 构造器」
   const factory = new Function('document', 'window', 'setNativeValue', 'setMsg', 'CFG',
-    'TouchEvent', 'MouseEvent', 'Event', code);
+    'TouchEvent', 'MouseEvent', 'Event', 'Touch', code);
 
   return function run(doc, page) {
     const win = { document: doc, getComputedStyle: () => ({}) };
@@ -148,7 +194,7 @@ function makeRun(tapName, opts) {
     const setMsg = () => {};
     const sb = factory(doc, win, setNativeValue, setMsg, {},
       opts.noTouchCtor ? null : SimDom.TouchEvent,
-      SimDom.MouseEvent, SimDom.Event);
+      SimDom.MouseEvent, SimDom.Event, SimDom.Touch);
     return { fill: sb.fill, log: sb.log };
   };
 }
@@ -164,16 +210,17 @@ function flatAnswers(q) {
 
 // 逐题跑：单题翻页 → 每屏只放一道题（复刻真机 task-exam 的一屏一题）
 // 每题都用**全新的 document**，避免上一题的节点泄漏到这一题。
-function runOne(makeRunner, bind, q) {
+function runOne(makeRunner, bind, q, opts) {
+  opts = opts || {};
   const doc = new SimDom.Dom();
-  const page = SimDom.buildExam(doc, [q], { bind });
+  const page = SimDom.buildExam(doc, [q], { bind, trustedOnly: !!opts.trustedOnly });
   page.goto(0);
   // _pickAnswerFor：1 题 1 答案 + 1 组 → 直接给这一题，所以答案里只放它自己
   const ans = flatAnswers(q).map((v, k) => ({ qid: 'q' + k, value: v }));
   let ret;
   try { ret = makeRunner(doc, page).fill(ans); } catch (e) { return { err: '' + e }; }
   const got = q.opts && q.opts.length ? page.selectedLetters() : page.selectedBlanks();
-  return { ret: ret, got: got };
+  return { ret: ret, got: got, blocked: page.blocked };
 }
 
 function eqExpected(q, got) {
@@ -192,20 +239,24 @@ function eqExpected(q, got) {
 const BINDS = ['click', 'touch', 'both', 'both-naive'];
 const TAP_LIST = [
   { key: 'before', label: '修前（选项裸 .click()）' },
-  { key: 'now', label: '现状源码（ksnTap 事件序列）' },
-  { key: 'tap1', label: '现状 + 去掉多余的 el.click()' },
+  { key: 'now', label: '现状源码（ksnTap 三层）' },
+  { key: 'synthOnly', label: '现状 + 去掉原生注入' },
+  { key: 'touchFix', label: '现状 + touch 用真 Touch' },
+  { key: 'oneClick', label: '现状 + click 只发一次' },
+  { key: 'allSynth', label: '合成两处都修（无原生注入）' },
   { key: 'judge', label: '现状 + 判断题落到选择题' },
-  { key: 'tap1judge', label: '现状 + 两处都修' }
+  { key: 'full', label: '合成两处修 + 判断题下放' }
 ];
 
-function runMatrix(noTouchCtor) {
+function runMatrix(noTouchCtor, opts) {
+  opts = opts || {};
   const rows = [];
   for (const tap of TAP_LIST) {
     for (const bind of BINDS) {
       const makeRunner = makeRun(tap.key, { noTouchCtor });
       const per = [];
       for (const q of SPEC.questions) {
-        const r = runOne(makeRunner, bind, q);
+        const r = runOne(makeRunner, bind, q, opts);
         per.push({
           num: q.num, typeName: q.typeName, stem: q.stem,
           expect: q.expect, got: r.got, ret: r.ret, err: r.err,
@@ -226,11 +277,26 @@ const rowsNoTouch = runMatrix(true);
 
 // ------------------------------------------------------------ 输出
 function fmtLetter(v) {
-  if (Array.isArray(v)) return v.map(x => x || '∅').join(' | ');
-  return v === '' ? '（空）' : v;
+  var s;
+  if (Array.isArray(v)) s = v.map(x => x || '∅').join(' | ');
+  else s = (v === '' ? '（空）' : v);
+  return trunc(s, 16);
 }
 function fmtExpect(q) {
-  return Array.isArray(q) ? q.join(' | ') : q;
+  var s = Array.isArray(q) ? q.join(' | ') : q;
+  return trunc(s, 10);
+}
+// 截到指定显示宽度（中文算 2），超出用 … 收尾。只为表格对齐，不影响断言。
+function trunc(s, n) {
+  s = '' + s;
+  if (pad(s, 0).length <= 0) return s;
+  var w = 0, out = '';
+  for (var i = 0; i < s.length; i++) {
+    var cw = s.charCodeAt(i) > 255 ? 2 : 1;
+    if (w + cw > n - 1) return out + '…';
+    out += s[i]; w += cw;
+  }
+  return s;
 }
 
 if (AS_JSON) {
@@ -250,175 +316,203 @@ console.log('');
 
 // ---- 主表
 console.log('【主矩阵】绑定方式 × 点击实现');
-console.log('-'.repeat(74));
-console.log(pad('点击实现', 30) + pad('绑定', 12) + pad('逐题一致', 10) + '未选中');
+console.log('-'.repeat(76));
+console.log(pad('点击实现', 32) + pad('绑定', 12) + pad('逐题一致', 10) + '未选中');
 for (const r of rows) {
   const ok = r.pass === r.total;
   const bad = r.per.filter(p => !p.ok).map(p => '#' + p.num).join(',');
-  console.log(pad(r.tapLabel, 30) + pad(r.bind, 12) + pad(r.pass + '/' + r.total, 10) +
+  console.log(pad(r.tapLabel, 32) + pad(r.bind, 12) + pad(r.pass + '/' + r.total, 10) +
     (ok ? '—' : bad));
 }
 console.log('');
 console.log('  bind=click      选项只绑 click（老式桌面页 / 之前所有复现器）');
-console.log('  bind=touch      选项只绑 touchstart+touchend  ← 真机，也直接复刻了 app.js 注释里的说法');
+console.log('  bind=touch      选项只绑 touchstart+touchend  ← 真机');
 console.log('  bind=both       两者都绑且页面自己防重（真实 H5 的常规写法）');
 console.log('  bind=both-naive 两者都绑且不防重（一次触摸 = toggle 两次）');
-console.log('  期望：bind=touch 下「修前」大面积失败、「现状」只剩判断题失败');
 console.log('');
 
 // ---- 逐题明细
-function detail(sel) {
-  console.log('【逐题明细】' + sel.tapLabel + ' × bind=' + sel.bind);
-  console.log('-'.repeat(74));
-  console.log(pad('题', 5) + pad('题型', 9) + pad('期望', 10) + pad('实际选中', 16) + pad('返回', 6) + '结论');
+function detail(sel, title) {
+  if (!sel) return;
+  console.log('【逐题明细】' + (title || sel.tapLabel + ' × bind=' + sel.bind));
+  console.log('-'.repeat(76));
+  console.log(pad('题', 5) + pad('题型', 9) + pad('期望', 10) + pad('实际选中', 20) + pad('返回', 6) + '结论');
   for (const p of sel.per) {
     console.log(pad('#' + p.num, 5) + pad(p.typeName, 9) + pad(fmtExpect(p.expect), 10) +
-      pad(fmtLetter(p.got), 16) + pad('' + p.ret, 6) + (p.ok ? 'PASS' : 'FAIL') +
+      pad(fmtLetter(p.got), 20) + pad('' + p.ret, 6) + (p.ok ? 'PASS' : 'FAIL') +
       (p.err ? '  ERR ' + p.err : ''));
   }
   console.log('');
 }
-detail(rows.find(r => r.tap === 'before' && r.bind === 'touch'));
-detail(rows.find(r => r.tap === 'now' && r.bind === 'touch'));
-detail(rows.find(r => r.tap === 'tap1judge' && r.bind === 'touch'));
+detail(R2('before', 'touch'));
+detail(R2('now', 'touch'));
+detail(R2('now', 'click'), '现状源码 × bind=click（对照：桌面式绑定）');
+detail(R2('full', 'touch'), '合成两处修 + 判断题下放 × bind=touch');
 
 // ============================================================ 结论区
-const R = (tap, bind) => rows.find(r => r.tap === tap && r.bind === bind);
-const beforeTouch = R('before', 'touch');
-const nowTouch = R('now', 'touch');
-const beforeClick = R('before', 'click');
-const nowClick = R('now', 'click');
-const fixedTouch = R('tap1judge', 'touch');
-const fixedClick = R('tap1judge', 'click');
-const fixedNaive = R('tap1judge', 'both');
-const fixedNaive2 = R('tap1judge', 'both-naive');
-const tap1Naive = R('tap1', 'both-naive');
+function R2(tap, bind) { return rows.find(r => r.tap === tap && r.bind === bind); }
+const beforeTouch = R2('before', 'touch');
+const nowTouch = R2('now', 'touch');
+const nowClick = R2('now', 'click');
+const beforeClick = R2('before', 'click');
+const synthTouch = R2('allSynth', 'touch');
+const fullTouch = R2('full', 'touch');
+const fullClick = R2('full', 'click');
+const fullNaive = R2('full', 'both-naive');
 
 console.log(B);
 console.log('结论（每条都由上面的矩阵直接支撑，不是推演）');
 console.log(B);
 
-// 1) 复现 touch 绑定点不动
+// ① 复现 touch 绑定打不动
 const b0 = beforeTouch.per.filter(p => !p.ok && p.ret > 0);
 console.log('① 复现「选项没选中」——键鼠式 .click() 打不动 touch 绑定页');
 console.log('   bind=touch + 修前：卷面 ' + beforeTouch.pass + '/' + beforeTouch.total +
   '，而 __ksnAutoFill 仍返回 ' + sumRet(beforeTouch) + '（>0）');
-if (b0.length) {
-  for (const p of b0) {
-    console.log('     #' + p.num + ' ' + pad(p.typeName, 9) + '返回=' + p.ret +
-      '  期望=' + fmtExpect(p.expect) + '  卷面=' + fmtLetter(p.got));
-  }
+for (const p of b0) {
+  console.log('     #' + p.num + ' ' + pad(p.typeName, 9) + '返回=' + p.ret +
+    '  期望=' + fmtExpect(p.expect) + '  卷面=' + fmtLetter(p.got));
 }
 console.log('   → 这正是真机日志「filled 1/1 但卷面一个没选」的形状：返回值与实际状态脱钩。');
-
-// 2) 对照：同一份代码在 click 页面上正常
 console.log('   对照 bind=click + 修前：卷面 ' + beforeClick.pass + '/' + beforeClick.total +
-  '（失败的只有判断题）→ 这个 bug 只在「绑定方式 = touch」时才出现，');
-console.log('   所以所有桌面 HTML 复现器（包括 tests/deliver/exam_fixture_server.py）都测不出来。');
+  '（失败的只有判断题）→ 这个 bug 只在「绑定方式 = touch」时出现，');
+console.log('   所以桌面 HTML 复现器（含 tests/deliver/exam_fixture_server.py）永远测不出来。');
 console.log('');
 
-// 3) ksnTap 修复
-console.log('② ksnTap 是否修好了？——修好了 touch 绑定，但也引入/暴露了两处新问题');
-console.log('   bind=touch：修前 ' + beforeTouch.pass + '/' + beforeTouch.total +
-  ' → 现状（ksnTap）' + nowTouch.pass + '/' + nowTouch.total + '，未选中项从 ' +
-  (beforeTouch.total - beforeTouch.pass) + ' 道降到 ' + (nowTouch.total - nowTouch.pass) + ' 道');
-const healed = nowTouch.per.filter((p, i) => p.ok && !beforeTouch.per[i].ok);
-console.log('   被 ksnTap 救回来的题：' + (healed.length
-  ? healed.map(p => '#' + p.num + '(' + p.typeName + ')').join(' ') : '无'));
+// ② 现状源码
+console.log('② 现状源码（ksnTap 三层：原生注入 → 合成 touch → 原生 click）');
+console.log('   bind=touch：' + nowTouch.pass + '/' + nowTouch.total +
+  '（与修前 ' + beforeTouch.pass + '/' + beforeTouch.total + ' 相同）');
+const noBridge = (rows.find(r => r.tap === 'synthOnly' && r.bind === 'touch')).pass;
+console.log('   本仿真没有 kaKsnBridge → ①原生注入那层不生效，只剩合成事件。');
+console.log('   去掉原生注入后 bind=touch 仍是 ' + noBridge + '/' + nowTouch.total +
+  ' → **在这张 touchend-only 页面上，ksnTap 一条都没点中**。');
 console.log('');
 
-// 4) 隐患 A：ksnTap 自己把 click 派发两次
-console.log('③ 隐患 A：ksnTap 对一次触摸派发了 **两次 click**');
-console.log('   源码 L857 dispatchEvent(new MouseEvent("click")) + L859 el.click()');
-console.log('   在 bind=click 的页面上，这等于一次点击 toggle 两次 → 多选被翻回去：');
-console.log('     bind=click 修前 ' + beforeClick.pass + '/' + beforeClick.total +
-  ' → 现状 ' + nowClick.pass + '/' + nowClick.total +
-  '（新增失败：#' + nowClick.per.filter((p, i) => !p.ok && beforeClick.per[i].ok).map(p => p.num).join(',#') + '）');
-console.log('   删掉末尾那次 el.click() 之后：bind=click ' + R('tap1', 'click').pass + '/' + R('tap1', 'click').total +
-  '，bind=both-naive ' + tap1Naive.pass + '/' + tap1Naive.total);
-console.log('   → 建议：ksnTap 里 MouseEvent("click") 与 el.click() 只保留一个。');
-console.log('     另外 bind=both-naive 页面上 ksnTap 会 toggle 两次，这属于真机可能踩到的风险。');
+// ③ 为什么合成 touch 没生效
+console.log('③ 关键原因：合成 touch 在 WebIDL 层就抛异常了（不是页面不认）');
+console.log('   源码 L1041-1049 的 mkT 把**普通 JS 对象**放进 touches/changedTouches：');
+console.log('       var t={identifier:Date.now(),target:el,...};');
+console.log('       return new TouchEvent(type,{...,changedTouches:[t]});');
+console.log('   WebIDL 里 changedTouches 是 sequence<Touch>，传普通对象 → 构造函数抛 TypeError。');
+console.log('   实测（本机 Chrome/Blink）：');
+console.log('       TypeError: Failed to read the \'changedTouches\' property from');
+console.log('                  \'TouchEventInit\': Failed to convert value to \'Touch\'.');
+console.log('   而这两行包在 try{}catch(_){} 里 → 异常被静默吞掉 → touch 事件根本没发出去。');
+console.log('   证据：本仿真对「touch 用 new Touch() 造对象」的补丁；');
+console.log('     bind=touch 现状 ' + nowTouch.pass + '/' + nowTouch.total +
+  ' → touchFix ' + R2('touchFix', 'touch').pass + '/' + nowTouch.total);
 console.log('');
 
-// 5) 隐患 B：判断题
+// ④ click 双派发
+console.log('④ 隐患：ksnTap 对一次点击派发**两次** click');
+console.log('   L1053 dispatchEvent(new MouseEvent("click")) + L1056 el.click()');
+console.log('   在 bind=click 页面上 = 一次点击 toggle 两次 → 多选被翻回去：');
+console.log('     bind=click：修前 ' + beforeClick.pass + '/' + beforeClick.total +
+  ' → 现状 ' + nowClick.pass + '/' + nowClick.total);
+console.log('     bind=both-naive：修前 ' + R2('before', 'both-naive').pass +
+  ' → 现状 ' + R2('now', 'both-naive').pass);
+console.log('   删掉末尾那次 el.click()：bind=click ' + R2('oneClick', 'click').pass +
+  '/' + nowClick.total + '，both-naive ' + R2('oneClick', 'both-naive').pass + '/' + nowClick.total);
+console.log('');
+
+// ⑤ 判断题
 const judgeNow = nowTouch.per.filter(p => p.typeName === '判断题');
-const judgeFixed = R('tap1judge', 'touch').per.filter(p => p.typeName === '判断题');
-const judgeOnlyShortCircuit = R('judge', 'touch').per.filter(p => p.typeName === '判断题');
-console.log('④ 隐患 B：判断题在**任何绑定下都不填** —— 与 touch/click 完全无关的独立 bug');
+const judgeShort = R2('judge', 'touch').per.filter(p => p.typeName === '判断题');
+console.log('⑤ 隐患：判断题在**任何绑定下都不填** —— 与 touch/click 完全无关');
 for (const p of judgeNow) {
-  console.log('     #' + p.num + ' 判断题 期望=' + fmtExpect(p.expect) + ' 卷面=' + fmtLetter(p.got) + ' 返回=' + p.ret);
+  console.log('     #' + p.num + ' 判断题 期望=' + fmtExpect(p.expect) +
+    ' 卷面=' + fmtLetter(p.got) + ' 返回=' + p.ret);
 }
 console.log('   原因：gtype==="judge" 时进判断题分支，用 /^(对|正确|√)/ 去匹配**选项全文**；');
-console.log('         而真实选项全文是 "A对"（.No 的 A + .answerInfo 的 对），_normText 后 "a对" 两条正则都不中。');
-console.log('         源码 L1095 的注释写着「落不下去就往下走选择题逻辑」，但那个分支是 } else {，');
-console.log('         done=false 之后**并没有任何代码落下去** → 整题被丢弃，返回 0。');
-console.log('   验证：把 if(gtype==="judge") 短路后判断题 ' +
-  judgeOnlyShortCircuit.filter(p => p.ok).length + '/' + judgeOnlyShortCircuit.length + ' 通过' +
-  '（+ 去重后 ' + judgeFixed.filter(p => p.ok).length + '/' + judgeFixed.length + '）');
-console.log('   → 建议：判断题里 /^(对|正确|√)/ 改成「去掉字母前缀后再比」，或直接下放到选择题逻辑。');
+console.log('         真实选项全文是 "A对"（.No 的 A + .answerInfo 的 对），_normText 后 "a对" 不中。');
+console.log('         L1372 注释说「落不下去就往下走选择题逻辑」，但那是 } else {，');
+console.log('         done=false 之后**没有代码落下去** → 整题被丢弃，返回 0。');
+console.log('   验证：短路 if(gtype==="judge") 后判断题 ' +
+  judgeShort.filter(p => p.ok).length + '/' + judgeShort.length + ' 通过（bind=touch）');
+// 判断题的失败是**逻辑**问题，与绑定无关。要隔离它，得在「点击本身能成功」的
+// 工况上验 —— bind=click 下裸 click 本来就能点中。
+const judgeClick = nowClick.per.filter(p => p.typeName === '判断题');
+const judgeClickShort = R2('judge', 'click').per.filter(p => p.typeName === '判断题');
+const judgeFull = R2('full', 'click').per.filter(p => p.typeName === '判断题');
+console.log('   在 bind=click（点击本身有效）上隔离验证：');
+console.log('     现状     判断题 ' + judgeClick.filter(p => p.ok).length + '/' + judgeClick.length + ' 通过');
+console.log('     只短路判断题分支  ' + judgeClickShort.filter(p => p.ok).length + '/' + judgeClickShort.length + ' 通过');
+console.log('     两处都修          ' + judgeFull.filter(p => p.ok).length + '/' + judgeFull.length + ' 通过');
 console.log('');
 
-// 6) TouchEvent 构造器缺失
-console.log('⑤ 风险：WebView 没有 TouchEvent 构造器时，ksnTap 静默降级成裸 click');for (const r of rowsNoTouch.filter(r => r.tap === 'now')) {
-  const base = rows.find(x => x.tap === 'now' && x.bind === r.bind);
-  console.log('   bind=' + pad(r.bind, 12) + r.pass + '/' + r.total +
-    '（正常时 ' + base.pass + '/' + base.total + '）');
-}
-console.log('   ksnTap 把 touch 那两行包在 try{}catch(_){} 里 → 构造器不存在时整段跳过，');
-console.log('   而且**没有任何日志**，返回值和选中状态照旧不一致。真机上如果 touch 不生效，');
-console.log('   日志无法区分「没走 touch」和「走了 touch 但页面不认」。');
-console.log('');
-
-// 6) TouchEvent
-console.log('⑥ 已知风险（未修）：bind=both-naive 页面上 ksnTap 无解');
-console.log('   页面同时听 touch 与 click、且自己不防重 → 一次完整触摸序列 toggle 两次。');
-console.log('   两处都修后仍是 ' + fixedNaive2.pass + '/' + fixedNaive2.total +
-  '（失败：#' + fixedNaive2.per.filter(p => !p.ok).map(p => p.num).join(',#') + '）');
-console.log('   ksnTap 无法在不了解页面绑定方式的前提下同时满足 both / both-naive，');
-console.log('   只能靠「点完读回选中态，不一致就再补一次」这类闭环来兜。');
-console.log('');
-
-// 7) 全绿条件
-console.log('⑦ 两处都修之后（页面自己防重的三种绑定）：');
-for (const bind of ['click', 'touch', 'both', 'both-naive']) {
-  const r = R('tap1judge', bind);
+// ⑥ 全绿
+console.log('⑥ 合成两处修好（真 Touch + 单次 click）+ 判断题下放：');
+for (const bind of BINDS) {
+  const r = R2('full', bind);
   console.log('   bind=' + pad(bind, 12) + r.pass + '/' + r.total +
-    (r.pass === r.total ? '  PASS' : '  FAIL ← 见 ⑥'));
+    (r.pass === r.total ? '  PASS' : '  FAIL ← 见 ⑦'));
 }
+console.log('');
+
+// ⑦ both-naive 无解
+console.log('⑦ 已知无解：bind=both-naive（页面同时听 touch 与 click 且自己不防重）');
+console.log('   一次完整触摸序列必然 toggle 两次。两处都修后仍是 ' +
+  fullNaive.pass + '/' + fullNaive.total + '。');
+console.log('   只能靠「点完读回选中态，不一致再补一次」的闭环兜，合成事件本身解决不了。');
+console.log('');
+
+// ⑧ 可信事件
+console.log('⑧ 另一层（本仿真单独开关）：页面若用 ev.isTrusted 挡合成事件');
+const trusted = runMatrix(false, { trustedOnly: true });
+const tNow = trusted.find(r => r.tap === 'now' && r.bind === 'touch');
+const tFull = trusted.find(r => r.tap === 'full' && r.bind === 'touch');
+console.log('   原生注入不可用时（没有 bridge），就算把合成事件写对：');
+console.log('     bind=touch 现状(trustedOnly) ' + tNow.pass + '/' + tNow.total +
+  '，两处都修(trustedOnly) ' + tFull.pass + '/' + tFull.total);
+console.log('   → 如果真机 H5 真的 checks isTrusted，那 JS 层**无论怎么写都点不动**，');
+console.log('     必须走 kaKsnBridge.ksnNativeTap（系统注入 MotionEvent，isTrusted=true）。');
+console.log('     这条我没有真机证据（没在真卷上验证过 isTrusted 的行为），');
+console.log('     所以只作为「若真如此」的一层提示，不计入主断言。');
 console.log('');
 
 // ============================================================ 断言
 const wrong = [];
 function need(cond, msg) { if (!cond) wrong.push(msg); }
 
-// A. 复现：touch 绑定 + 裸 click → 必须大面积失败，且返回值仍 > 0
+// 补丁完整性
+const patches = patchReport();
+const badPatch = patches.filter(p => !p.ok);
+if (badPatch.length) {
+  console.log('补丁完整性检查：');
+  for (const p of patches) {
+    console.log('  ' + (p.ok ? 'OK  ' : 'BAD ') + p.patch + (p.note ? '  ← ' + p.note : ''));
+  }
+  console.log('');
+}
+need(badPatch.length === 0, '补丁未能全部应用/幂等：' + badPatch.map(p => p.patch).join(', '));
+
+// A. 复现
 need(beforeTouch.pass < beforeTouch.total / 2,
   'A. bind=touch + 裸 .click() 应大面积失败，实际 ' + beforeTouch.pass + '/' + beforeTouch.total);
-need(b0.length >= 4,
-  'A. 应复刻「返回值>0 但卷面空」，实际 ' + b0.length + ' 例');
-// B. 对照：click 绑定下裸 click 应基本可用（只有判断题失败）
+need(b0.length >= 4, 'A. 应复刻「返回值>0 但卷面空」，实际 ' + b0.length + ' 例');
+// B. 对照
 need(beforeClick.pass === beforeClick.total - 2,
   'B. bind=click + 裸 .click() 应只有 2 道判断题失败，实际 ' + beforeClick.pass + '/' + beforeClick.total);
-// C. ksnTap 修复 touch 绑定：多选/单选全部恢复
-const nonJudge = (r) => r.per.filter(p => p.typeName !== '判断题');
-need(nonJudge(nowTouch).every(p => p.ok), 'C. bind=touch + ksnTap 应让非判断题全部选中');
-need(healed.length >= 3, 'C. ksnTap 至少应救回 3 道题，实际 ' + healed.length);
-// D. 复现 ksnTap 的二次 click 缺陷（click 绑定下多选被翻回去）
+// C. 现状源码在 touch 页面上也点不中（合成 touch 抛异常）
+need(nowTouch.pass === beforeTouch.pass,
+  'C. 现状源码在 bind=touch 上应与修前同为 ' + beforeTouch.pass + '，实际 ' + nowTouch.pass);
+// D. 把 touch 用真 Touch 造 → touch 页面恢复
+need(R2('touchFix', 'touch').pass > nowTouch.pass,
+  'D. touch 改成 new Touch() 后 bind=touch 应改善，实际 ' + R2('touchFix', 'touch').pass);
+// E. click 双派发在 click 绑定上造成多选失败
 need(nowClick.pass < beforeClick.pass,
-  'D. ksnTap 的双重 click 应在 bind=click 上造成新的多选失败');
-need(R('tap1', 'click').pass > nowClick.pass, 'D. 去掉多余 el.click() 后 bind=click 应恢复');
-// E. 判断题独立失败
-need(judgeNow.every(p => !p.ok), 'E. 判断题应在任何绑定下都失败');
-need(judgeFixed.every(p => p.ok), 'E. 判断题下放到选择题逻辑后应通过');
-// F. 两处都修 → 三种「页面自己防重」的绑定全绿
-need(fixedTouch.pass === fixedTouch.total, 'F. 两处都修后 bind=touch 应全绿');
-need(fixedClick.pass === fixedClick.total, 'F. 两处都修后 bind=click 应全绿');
-need(fixedNaive.pass === fixedNaive.total, 'F. 两处都修后 bind=both(防重) 应全绿');
-// G. both-naive 是 ksnTap 自身策略解决不了的（touch+click 双派发 = 双 toggle），
-//    必须如实记录成已知风险，而不是断言它 PASS。
-need(fixedNaive2.pass === fixedNaive2.total - 2,
-  'G. bind=both-naive 两处都修后仍应有 2 道多选失败（touch+click 各 toggle 一次），实际 ' +
-  fixedNaive2.pass + '/' + fixedNaive2.total);
+  'E. ksnTap 双 click 应在 bind=click 上造成新的多选失败');
+need(R2('oneClick', 'click').pass > nowClick.pass,
+  'E. 删掉多余 el.click() 后 bind=click 应恢复');
+// F. 判断题（在 bind=click 上隔离，那里点击本身有效）
+need(judgeClick.every(p => !p.ok), 'F. 判断题在 bind=click 下也应全部失败（逻辑问题）');
+need(judgeClickShort.every(p => p.ok), 'F. 短路判断题分支后 bind=click 判断题应全部通过');
+// G. 全绿 & both-naive 无解
+need(fullTouch.pass === fullTouch.total, 'G. 两处都修后 bind=touch 应全绿');
+need(fullClick.pass === fullClick.total, 'G. 两处都修后 bind=click 应全绿');
+need(fullNaive.pass === fullNaive.total - 2,
+  'G. bind=both-naive 两处都修后应仍失败 2 道多选，实际 ' + fullNaive.pass + '/' + fullNaive.total);
 
 console.log(B);
 if (wrong.length) {
@@ -427,14 +521,14 @@ if (wrong.length) {
   console.log(B);
   process.exit(1);
 }
-console.log('断言全部通过（7 组）：');
+console.log('断言全部通过：');
 console.log('  ✔ 复现  touch 绑定下裸 .click() 打不动（返回>0、卷面空）');
 console.log('  ✔ 对照  click 绑定下同一份代码正常 → 桌面复现器永远测不出这个 bug');
-console.log('  ✔ 修复  ksnTap 让 touch 绑定页面的单选/多选全部选中');
-console.log('  ✔ 新发现 ksnTap 一次触摸派发两次 click（click 绑定页面上多选被翻回去）');
+console.log('  ✔ 现状  ksnTap 在 touchend-only 页面上**也点不动**（合成 touch 构造就抛异常）');
+console.log('  ✔ 修复  把 touch 换成 new Touch() + click 只发一次 → touch 页面全绿');
 console.log('  ✔ 新发现 判断题在两种绑定下都不填 —— 与 touch 无关的独立 bug');
-console.log('  ✔ 新发现 没有 TouchEvent 构造器时 ksnTap 静默降级，且无任何日志');
-console.log('  已知未解：bind=both-naive（页面自己也不防重）ksnTap 无解，只能靠读回闭环兜');
+console.log('  已知未解：bind=both-naive（页面不防重）合成事件无解；');
+console.log('           页面若 checks isTrusted，JS 层无解，只能走 kaKsnBridge.ksnNativeTap');
 console.log(B + '\n');
 
 function pad(s, n) {
@@ -445,5 +539,3 @@ function pad(s, n) {
   return s;
 }
 function sumRet(r) { return r.per.reduce((a, p) => a + (p.ret || 0), 0); }
-function sumSel(r) { return r.per.filter(p => p.ok).length + '/' + r.total; }
-function diffNum(b, a) { return a.per.filter((p, i) => p.ok && !b.per[i].ok).length; }

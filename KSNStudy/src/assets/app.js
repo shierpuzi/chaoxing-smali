@@ -979,24 +979,80 @@
       }
       var groups=[];
       function _qtypeOf(box){ try{ return qtype(box&&box.getAttribute&&box.getAttribute("data-type"), box); }catch(_){ return "unknown"; } }
-      // 选项是否已被选中。
-      // 真机考试页用 .check_answer（单选）/ .check_answer_dx（多选）
-      // —— 这是电脑端脚本 L5986-5990 用来判重的依据，比读 aria-checked 可靠。
-      // 作业页用 aria-checked="true"。两路都认。
+      // 直接读页面自己的「当前答案」隐藏域。
       //
-      // 注意**不能**把 `on` 放进来：class 里带 on 的元素太多了
-      // （button-on、icon-on、turn-on…），一旦误命中就恒判「已选中」
-      // → 一个选项都不点，而且日志还会说「填了」。
+      // 真实考试页 HTML（work/REAL_DOM.md §10）里有：
+      //   <input type="hidden" name="answer886116850" value="D" id="answer886116850">
+      // 这个 value 就是卷面**当前已作答的答案**，比靠 class 猜选中态可靠得多。
+      // 题号从容器上的 data="886116850" 拿。
+      function _pageAnswerOf(box){
+        try{
+          if(!box || !box.getAttribute) return "";
+          var qid=box.getAttribute("data");
+          // 隐藏域就在题目容器内部（实测 HTML 如此），先在容器里找；
+          // 容器里没有再去 document 找，兼容别的结构。
+          var inp=null;
+          if(qid){
+            try{ if(box.querySelector) inp=box.querySelector('input[name="answer'+qid+'"]'); }catch(_){}
+            if(!inp){
+              try{ inp=document.querySelector('input[name="answer'+qid+'"]'); }catch(_){}
+            }
+          }
+          if(!inp){
+            // 没有 data 属性时，退一步找容器内任意 answer* 隐藏域
+            try{ if(box.querySelector) inp=box.querySelector('input[name^="answer"]'); }catch(_){}
+          }
+          if(!inp) return "";
+          return (""+(inp.value||"")).trim();
+        }catch(_){ return ""; }
+      }
+      // 这一题在卷面上是否已经有答案（已经点过了）
+      function _alreadyAnswered(box, wantLetters){
+        var cur=_pageAnswerOf(box);
+        if(!cur) return false;
+        // 页面的答案可能是 "D" 或 "A,C" 之类，规整后比较
+        var norm=cur.toUpperCase().replace(/[^A-H]/g,"");
+        if(!norm) return false;
+        var want=(""+(wantLetters||"")).toUpperCase().replace(/[^A-H]/g,"");
+        if(!want) return true;                 // 有答案就算已答
+        return norm===want;
+      }
+      // 选项是否已被选中。
+      //
+      // 三个来源，按可靠性排：
+      //   ① 考试页实测（work/REAL_DOM.md §10 真实 HTML）：
+      //      选中后选项容器 class 里会多一个 **on**
+      //        <div class="singleChoice answerList radioList singleoption  on " name="D">
+      //      这是考试页唯一的选中标记，必须认。
+      //   ② 作业页：aria-checked="true"
+      //   ③ 电脑网页版：.check_answer / .check_answer_dx
+      //
+      // 但 `on` 单独拿出来做**全局**正则太危险（button-on / icon-on / turn-on 都会中），
+      // 所以这里用「按空白切词后精确等于 on」的判定，而不是子串包含。
       function _isChecked(el){
         try{
           if(!el) return false;
           if(el.querySelector && el.querySelector(".check_answer,.check_answer_dx")) return true;
           if(el.getAttribute && el.getAttribute("aria-checked")==="true") return true;
-          var cn=(" "+(el.className||"")+" ");
-          if(/(^|\s)(check_answer|check_answer_dx|selected|checked|active|cur)(\s|$)/.test(cn)) return true;
-          // 往上两层也看一眼（选中态可能挂在父容器上）
+          var hasOn=function(node){
+            if(!node) return false;
+            var cn=(""+(node.className||""));
+            if(!cn) return false;
+            var parts=cn.split(/\s+/);
+            for(var i=0;i<parts.length;i++){ if(parts[i]==="on") return true; }
+            return false;
+          };
+          if(hasOn(el)) return true;
+          // 选中态也可能挂在**内部**（.No / .answerInfo）或**上一层**
+          try{
+            if(el.querySelector){
+              var inner=el.querySelectorAll(".on");
+              for(var k=0;k<inner.length;k++){ if(hasOn(inner[k])) return true; }
+            }
+          }catch(_){}
           var p=el.parentNode, hop=0;
           while(p && hop<2){
+            if(hasOn(p)) return true;
             var pcn=(" "+(p.className||"")+" ");
             if(/(^|\s)(check_answer|check_answer_dx|selected|checked)(\s|$)/.test(pcn)) return true;
             p=p.parentNode; hop++;
@@ -1004,16 +1060,54 @@
         }catch(_){}
         return false;
       }
-      // 选项点击：**必须走事件序列，不能只 .click()**。
+      // 防止「选中态检测不准 → 反复点 → 把自己点掉」。
+      // 实测踩过：考试页的选中标记是 class `on`，早期版本认不出它，
+      // 于是每轮都以为没选中、再点一次，等于把刚选上的又取消掉，
+      // 表现就是「日志说填了、卷面全空、还自动跳下一题」。
       //
-      // 手机 WebView 里这些选项常常绑的是 touchstart/touchend，元素上根本没有
-      // click 监听。于是 el.click() 会「成功返回」但页面状态不变 ——
-      // 表现就是日志写 filled 1/1，卷面上一个都没选。桌面浏览器测不出来。
-      // 这里补 touch 序列 + 鼠标序列，最后再补一次原生 click。
+      // 按**元素本身**记（不是按选项名），否则多选题里 A 和 C 会被当成重复。
+      var _tapLast=[];
+      function _tapGuardOk(el){
+        try{
+          var now=Date.now();
+          for(var i=0;i<_tapLast.length;i++){
+            if(_tapLast[i].el===el){
+              if(now-_tapLast[i].t<2500) return false;
+              _tapLast[i].t=now; return true;
+            }
+          }
+          _tapLast.push({el:el,t:now});
+          return true;
+        }catch(_){ return true; }
+      }
+      // 选项点击：**必须走真实触摸，不能只 .click()**。
+      //
+      // 三层原因，逐层踩出来的：
+      //   1) 手机 WebView 的选项绑的是 touchstart/touchend，不是 click
+      //      → el.click() 正常返回但页面状态不变
+      //   2) JS 里 dispatchEvent 造的事件 isTrusted 恒为 false，
+      //      页面用可信事件判断时会直接忽略（实测 afterTap C checked=false）
+      //   3) 只有系统侧注入的 MotionEvent 才被当成真手指
+      //
+      // 所以顺序是：**原生注入优先** → 合成事件序列 → 原生 click。
+      // 原生注入走 kaKsnBridge.ksnNativeTap(px,py)，用元素的中心页面坐标。
       //
       // 刻意**不点父元素**：选项的父级是整题容器，点它会误触别的选项。
       function ksnTap(el){
         if(!el) return;
+        var tapped=false;
+        // ① 原生注入真实触摸（最可靠）
+        try{
+          if(BRIDGE && typeof BRIDGE.ksnNativeTap==="function" && el.getBoundingClientRect){
+            var r0=el.getBoundingClientRect();
+            var cx0=r0.left+(r0.width||0)/2, cy0=r0.top+(r0.height||0)/2;
+            if(cx0>0 && cy0>0){
+              BRIDGE.ksnNativeTap(cx0, cy0);
+              tapped=true;
+            }
+          }
+        }catch(_){}
+        // ② 合成事件序列（原生注入不可用时兜底；也能触发只监听 DOM 事件的页面）
         try{
           var rc=el.getBoundingClientRect?el.getBoundingClientRect():{left:0,top:0,width:0,height:0};
           var cx=rc.left+(rc.width||0)/2, cy=rc.top+(rc.height||0)/2;
@@ -1034,7 +1128,9 @@
           try{ el.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
           try{ el.dispatchEvent(new MouseEvent("click",mo)); }catch(_){}
         }catch(_){}
+        // ③ 原生 click 兜底
         try{ el.click(); }catch(_){}
+        return tapped;
       }
       function _optionGroups(){        var groups=[];
         // 先按「题目容器」分组（真机结构 .singleQuesId / .wid750 等）
@@ -1296,13 +1392,46 @@
           // 文字答案 → 先还原成字母，再走统一的点击路径
           if(!ch.length){ ch=_lettersFromText(ans&&ans.value, grp); }
           var clicked=false;
+          // 卷面上已经有答案了就别再点 —— 重复点等于把已选中的取消掉。
+          // 这是「作业能选、考试选不上」的直接差异：考试页的选中态在
+          // 隐藏域 answer<qid> 里，class 上只有一个 `on`，早期认不出。
+          try{
+            if(_alreadyAnswered(grp.box, ch)){
+              ksnDiag("skip already answered: page="+_pageAnswerOf(grp.box)+" want="+ch);
+              _handled=true;                // 必须置位，否则末尾 return 0 会挡住翻页
+              _filled++;                    // 已经答对，算这一处已处理
+              continue;
+            }
+          }catch(_){}
+          // 诊断：把「这题有几个选项、字母分别是啥、要到的是啥」打出来。
+          // 「一个都没选中」有两种可能：选项根本没找到，或者找到了但点击无效。
+          // 没有这条日志，两者在 logcat 里长得一模一样。
+          try{
+            var dbg=[];
+            for(var dz=0;dz<grp.spans.length;dz++){
+              dbg.push(qOptionLetter(grp.spans[dz])+(grp.spans[dz].className?("."+(""+grp.spans[dz].className).split(/\s+/)[0]):""));
+            }
+            ksnDiag("fill: spans="+grp.spans.length+" letters=["+dbg.join(",")+"] want="+ch+" raw="+(""+(ans&&ans.value)).slice(0,30));
+          }catch(_){}
           if(ch.length){
             for(var c=0;c<grp.spans.length;c++){
               var L=qOptionLetter(grp.spans[c]);
               // 已经选中的不要再点一次 —— 真机的 .check_answer 不会自己取消，
               // 但复现页/部分版本是 toggle，点两次等于没选。统一在这里挡掉。
-              if(L && ch.indexOf(L)>=0 && !_isChecked(grp.spans[c])){
-                try{ ksnTap(grp.spans[c]); clicked=true; }catch(_){}
+              if(L && ch.indexOf(L)>=0 && !_isChecked(grp.spans[c]) && _tapGuardOk(grp.spans[c])){
+                try{
+                  var _el=grp.spans[c];
+                  ksnTap(_el); clicked=true;
+                  // 原生注入是异步的（runOnUiThread），立刻回读还是旧值。
+                  // 稍等一下再确认，并把这个结果报给日志 —— 这是判断
+                  // 「点击有效 / 无效」的唯一可靠依据。
+                  setTimeout(function(){
+                    try{
+                      var ok=_isChecked(_el);
+                      ksnDiag("afterTap "+L+" checked="+ok);
+                    }catch(_){}
+                  },350);
+                }catch(_){}
               }
             }
           }

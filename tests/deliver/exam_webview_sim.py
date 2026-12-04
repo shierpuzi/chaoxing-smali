@@ -123,17 +123,20 @@ PAGE = r'''<!DOCTYPE html>
        font:16px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
        background:#f2f3f5;color:#222;}
   .simhdr{background:#1a1a1a;color:#fff;border-radius:8px;padding:10px 12px;
-          font:12px/1.7 ui-monospace,Consolas,monospace;margin-bottom:10px;}
+          font:12px/1.7 ui-monospace,Consolas,monospace;margin-bottom:10px;
+          word-break:break-word;overflow-wrap:anywhere;}
   .simhdr b{color:#ffd54f;}
   .simhdr .warn{color:#ff8a65;}
   .panel{background:#fff;border-radius:8px;padding:10px 12px;margin-bottom:10px;
-         font:12px/1.7 ui-monospace,Consolas,monospace;}
+         font:12px/1.7 ui-monospace,Consolas,monospace;
+         word-break:break-word;overflow-wrap:anywhere;}
   .panel h4{margin:0 0 6px;font:600 13px/1.4 inherit;}
   .panel .row{padding:2px 0;}
+  .panel pre{margin:0;white-space:pre-wrap;word-break:break-all;}
   .ok{color:#1b8a3a;} .bad{color:#c62828;} .dim{color:#888;}
-  .btns{display:flex;gap:8px;margin:8px 0;}
-  .btns button{flex:1;padding:10px;border:none;border-radius:6px;font:600 13px/1 inherit;
-               color:#fff;background:#546e7a;}
+  .btns{display:flex;gap:6px;margin:8px 0;flex-wrap:wrap;}
+  .btns button{flex:1 1 96px;padding:10px 6px;border:none;border-radius:6px;
+               font:600 12px/1.25 inherit;color:#fff;background:#546e7a;}
   .btns button.touch{background:#2e7d32;} .btns button.click{background:#c62828;}
   .btns button:disabled{opacity:.45;}
 
@@ -172,16 +175,20 @@ PAGE = r'''<!DOCTYPE html>
               font:600 15px/1 inherit;background:#eef0f2;color:#333;}
   .nav button:disabled{opacity:.4;}
   .nav #nextQuestion{background:#1e88e5;color:#fff;}
+  /* 自检块会很长；不换行会把整页撑宽，截图上就看不到右边 */
+  #selftest{background:#fff;border-radius:8px;padding:10px 12px;margin:10px 0 0;
+            font:12px/1.7 ui-monospace,Consolas,monospace;
+            white-space:pre-wrap;word-break:break-all;overflow-wrap:anywhere;}
 </style>
 </head>
 <body>
 
 <div class="simhdr">
-  <b>仿真器</b> bind=<b id="bindName">__BIND__</b>
-  <span class="dim">__BIND_NOTE__</span><br>
+  <b>仿真器</b> bind=<b id="bindName">__BIND__</b><br>
+  __BIND_NOTE__<br>
   <span class="warn">本页不含拼图滑块</span>
-  <span class="dim">（真机考试入口有验证码；滑块与「选项能不能选中」无关，故未仿真）</span><br>
-  <span class="dim">单选题的选项容器 class 在真机上实测未覆盖；本页按 .answerList 渲染。</span>
+  <span class="dim">（真机入口有；与「选项能否选中」无关，未仿真）</span><br>
+  <span class="dim">单选题选项容器 class 真机未实测，本页按 .answerList 渲染。</span>
 </div>
 
 <div class="panel">
@@ -194,10 +201,14 @@ PAGE = r'''<!DOCTYPE html>
   <div class="dim">先「重置」，再点「裸 .click()」，观察第 ③ 块；再「重置」，点「ksnTap 事件序列」。</div>
   <div class="btns">
     <button id="btnReset">重置</button>
-    <button id="btnClick" class="click">裸 .click()</button>
-    <button id="btnTap" class="touch">ksnTap 事件序列</button>
   </div>
-  <div class="dim">两个按钮都会把**当前这题**的正确答案当作要点的选项。</div>
+  <div class="btns">
+    <button id="btnClick" class="click">裸 .click()</button>
+    <button id="btnTapSrc" class="touch">ksnTap 源码版</button>
+    <button id="btnTapFix" class="touch">ksnTap 修正版</button>
+  </div>
+  <div class="dim">三个按钮都把**当前这题**的正确答案当作要点的选项。</div>
+  <div class="dim" id="tapDiag"></div>
 </div>
 
 <div class="panel">
@@ -272,6 +283,12 @@ function bindRow(row, allRows, q) {
 function isMulti(q) {
   return q.multi !== undefined ? !!q.multi
     : (/多选/.test(q.typeName || '') || String(q.typeCode) === '1');
+}
+
+// 点之前先判「这一策略能点出什么」。单选要一次点击命中正确项；
+// 多选要把每个正确字母各点一次。这里统一按「逐个点期望的选项」处理。
+function tapAll(rows, fn) {
+  for (var i = 0; i < rows.length; i++) fn(rows[i]);
 }
 
 function toggle(row, allRows, q) {
@@ -425,9 +442,22 @@ function renderBindCheck() {
   document.getElementById('bindCheck').innerHTML = html;
 }
 
-// ============================================================ ksnTap（照 app.js L837-860 的实现）
-function ksnTap(elTarget) {
+// ============================================================ ksnTap 的三个版本
+// ① 照 app.js 现状（三层：原生注入 → 合成 touch → 原生 click）。
+//    本页没有 kaKsnBridge，所以第 ① 层不生效，实际只剩合成事件。
+//    而合成 touch 把**普通对象**当 Touch → WebIDL 抛 TypeError → 被 try/catch 吞掉。
+function ksnTap_source(elTarget) {
   if (!elTarget) return;
+  var tapped = false;
+  // ① 原生注入（本页没有 BRIDGE，恒不生效）
+  try {
+    if (window.BRIDGE && typeof window.BRIDGE.ksnNativeTap === 'function') {
+      var r0 = elTarget.getBoundingClientRect();
+      var cx0 = r0.left + r0.width / 2, cy0 = r0.top + r0.height / 2;
+      if (cx0 > 0 && cy0 > 0) { window.BRIDGE.ksnNativeTap(cx0, cy0); tapped = true; }
+    }
+  } catch (_) {}
+  // ② 合成事件序列
   try {
     var rc = elTarget.getBoundingClientRect();
     var cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
@@ -449,26 +479,76 @@ function ksnTap(elTarget) {
     try { elTarget.dispatchEvent(new MouseEvent('mouseup', mo)); } catch (_) {}
     try { elTarget.dispatchEvent(new MouseEvent('click', mo)); } catch (_) {}
   } catch (_) {}
+  // ③ 原生 click 兜底
   try { elTarget.click(); } catch (_) {}
+  return tapped;
 }
 
-// 从期望答案找到「应该点哪个选项元素」
-function targetRow(q) {
-  if (!q.opts || !q.opts.length) return null;
-  var L = lettersOf(q.answer);
-  if (L.length) {
-    for (var i = 0; i < built.rows.length; i++) {
-      if (built.rows[i].getAttribute('name') === L.charAt(0)) return built.rows[i];
+// ② 只为「合成事件」这一层修正两处：
+//      · touch 用 new Touch() 造真 Touch 对象
+//      · click 只派发一次（源码 MouseEvent("click") + el.click() = 两次 → 多选被翻回去）
+function ksnTap_synthFixed(elTarget) {
+  if (!elTarget) return { touch: false, err: '' };
+  var rc = elTarget.getBoundingClientRect();
+  var cx = rc.left + rc.width / 2, cy = rc.top + rc.height / 2;
+  var mo = { bubbles: true, cancelable: true, view: window, button: 0,
+             clientX: cx, clientY: cy, screenX: cx, screenY: cy, pageX: cx, pageY: cy };
+  var out = { touch: false, err: '' };
+  try {
+    var t = new Touch({ identifier: Date.now(), target: elTarget,
+                        clientX: cx, clientY: cy, pageX: cx, pageY: cy, screenX: cx, screenY: cy });
+    elTarget.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true,
+      touches: [t], targetTouches: [t], changedTouches: [t] }));
+    elTarget.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true,
+      touches: [], targetTouches: [], changedTouches: [t] }));
+    out.touch = true;
+  } catch (e) { out.err = e.message; }
+  try { elTarget.dispatchEvent(new MouseEvent('mousedown', mo)); } catch (_) {}
+  try { elTarget.dispatchEvent(new MouseEvent('mouseup', mo)); } catch (_) {}
+  try { elTarget.dispatchEvent(new MouseEvent('click', mo)); } catch (_) {}   // 只这一次
+  return out;
+}
+
+// 从期望答案找到「应该点哪些选项元素」。
+// 字母解析**必须**跟 app.js 的 _lettersOf 一致：整串都是 A-H 才算字母答案。
+// 否则 "#include <stdio.h>" 会被粗暴地 strip 成 "INCLUDESTDIOH" 而误当成字母。
+function lettersOf(v) {
+  if (Array.isArray(v)) return [];
+  var s = String(v).trim();
+  if (!s) return [];
+  s = s.replace(/^(?:正确)?(?:答案|选项)\s*[:：]?\s*/i, '').replace(/^选\s*/i, '');
+  s = s.replace(/^[（(【\[]\s*/, '').replace(/\s*[）)】\]]$/, '');
+  var t = s.replace(/[,，、;；\/|＋+\s]+/g, '');
+  if (!t || !/^[A-Ha-h]+$/.test(t)) return [];      // 不是纯字母答案
+  var seen = {}, out = [];
+  for (var i = 0; i < t.length; i++) {
+    var c = t.charAt(i).toUpperCase();
+    if (!seen[c]) { seen[c] = 1; out.push(c); }
+  }
+  return out;
+}
+
+function targetRows(q) {
+  if (!q.opts || !q.opts.length) return [];
+  var Ls = lettersOf(q.answer);
+  var out = [];
+  if (Ls.length) {
+    for (var i = 0; i < Ls.length; i++) {
+      for (var j = 0; j < built.rows.length; j++) {
+        if (built.rows[j].getAttribute('name') === Ls[i]) { out.push(built.rows[j]); break; }
+      }
     }
-    return null;
+    return out;
   }
-  // 判断题 / 原文答案：按选项正文匹配
+  // 判断题 / 选项原文答案：按选项正文匹配（完全相等优先，其次包含）
   var want = String(q.answer).trim();
-  for (var j = 0; j < built.rows.length; j++) {
-    var tx = built.rows[j].querySelector('.answerInfo').textContent.trim();
-    if (tx === want) return built.rows[j];
+  var exact = [], loose = [];
+  for (var k = 0; k < built.rows.length; k++) {
+    var tx = built.rows[k].querySelector('.answerInfo').textContent.trim();
+    if (tx === want) exact.push(built.rows[k]);
+    else if (tx.indexOf(want) >= 0 || want.indexOf(tx) >= 0) loose.push(built.rows[k]);
   }
-  return null;
+  return exact.length ? exact : loose;
 }
 
 function resetSelection() {
@@ -482,18 +562,51 @@ function resetSelection() {
 
 document.getElementById('btnReset').onclick = resetSelection;
 document.getElementById('btnClick').onclick = function () {
-  var q = questions[cur], r = targetRow(q);
-  if (!r) { alert('本题没有可点的选项（填空题请用真机或 verify_sim.js 验证）'); return; }
-  r.click();            // ← 只有这一句。这就是「修前」的做法。
+  var q = questions[cur], rows = targetRows(q);
+  if (!rows.length) { flash('本题没有可点的选项（填空请用 verify_sim.js）'); return; }
+  tapAll(rows, function (r) { r.click(); });   // ← 只有这一句。这就是「修前」的做法。
   renderResult();
-  flash('裸 .click() 已执行');
+  flash('裸 .click() 已执行 → 看第 ③ 块');
 };
-document.getElementById('btnTap').onclick = function () {
-  var q = questions[cur], r = targetRow(q);
-  if (!r) { alert('本题没有可点的选项'); return; }
-  ksnTap(r);            // ← 事件序列。这是「修后」的做法。
+document.getElementById('btnTapSrc').onclick = function () {
+  var q = questions[cur], rows = targetRows(q);
+  if (!rows.length) { flash('本题没有可点的选项'); return; }
+  var before = selectedLetters();
+  tapAll(rows, ksnTap_source);
   renderResult();
-  flash('ksnTap() 已执行');
+  var after = selectedLetters();
+  // 关键诊断：touch 分支到底有没有成功派发出去
+  var diag = document.getElementById('tapDiag');
+  var touchWorks = false;
+  try {
+    var probe = document.createElement('div');
+    document.body.appendChild(probe);
+    var tt = new Touch({ identifier: 1, target: probe, clientX: 1, clientY: 1 });
+    new TouchEvent('touchstart', { bubbles: true, touches: [tt], targetTouches: [tt], changedTouches: [tt] });
+    touchWorks = true;
+    probe.remove();
+  } catch (e) { touchWorks = false; }
+  diag.innerHTML = '源码版执行完：选中 ' + (before || '空') + ' → <b>' + (after || '空') + '</b>' +
+    '<br>本浏览器能否用 new Touch() 造 Touch 对象：<b class="' + (touchWorks ? 'ok' : 'bad') + '">' +
+    (touchWorks ? '可以' : '不可以') + '</b>' +
+    (touchWorks ? '<br><span class="bad">但源码把普通对象当 Touch → TouchEvent 构造函数抛 TypeError，' +
+      '整段 touch 派发被 try/catch 静默吞掉 → 实际只剩 mousedown/mouseup/click + el.click()</span>' : '');
+  flash('ksnTap 源码版已执行');
+};
+document.getElementById('btnTapFix').onclick = function () {
+  var q = questions[cur], rows = targetRows(q);
+  if (!rows.length) { flash('本题没有可点的选项'); return; }
+  var before = selectedLetters();
+  var res = { touch: false, err: '' };
+  tapAll(rows, function (r) { res = ksnTap_synthFixed(r); });
+  renderResult();
+  var after = selectedLetters();
+  var diag = document.getElementById('tapDiag');
+  diag.innerHTML = '修正版执行完：选中 ' + (before || '空') + ' → <b>' + (after || '空') + '</b>' +
+    '<br>touch 序列派发：<b class="' + (res.touch ? 'ok' : 'bad') + '">' +
+    (res.touch ? '成功' : '失败 ' + res.err) + '</b>' +
+    '<br>click 只派发<b>一次</b>（源码派发两次 → click 绑定页面上多选会被翻回去）';
+  flash('ksnTap 修正版已执行');
 };
 function flash(msg) {
   var d = document.createElement('div');
@@ -527,27 +640,39 @@ if (/[?&]selftest=1/.test(location.search)) {
     while (w < n) { s += ' '; w++; }
     return s;
   }
+  // 先报清楚：这个浏览器能不能用 new Touch() 造 Touch 对象
+  var canTouchCtor = false, touchErr = '';
+  try {
+    var probe = document.createElement('div');
+    document.body.appendChild(probe);
+    var pt = new Touch({ identifier: 1, target: probe, clientX: 1, clientY: 1 });
+    new TouchEvent('touchstart', { bubbles: true, touches: [pt], targetTouches: [pt], changedTouches: [pt] });
+    canTouchCtor = true;
+    probe.remove();
+  } catch (e) { touchErr = e.message; }
+
   lines.push('bind=' + BIND);
-  lines.push(pad('题', 5) + pad('题型', 9) + pad('期望', 10) + pad('裸.click()', 12) + 'ksnTap()');
+  lines.push('new Touch() 可用=' + canTouchCtor + (touchErr ? '  错误=' + touchErr : ''));
+  lines.push(pad('题', 5) + pad('题型', 9) + pad('期望', 10) +
+             pad('裸.click()', 13) + pad('ksnTap现状', 13) + '合成修正');
   for (var qi = 0; qi < questions.length; qi++) {
     var q = questions[qi];
     cur = qi; render();
     if (!q.opts || !q.opts.length) {
       lines.push(pad('#' + q.num, 5) + pad(q.typeName, 9) + pad(fmt(q.expect), 10) +
-        pad('(填空,不测)', 12) + '(填空,不测)');
+        pad('(填空,不测)', 13) + pad('(填空,不测)', 13) + '(填空,不测)');
       continue;
     }
-    var tr = targetRow(q);
-    resetSelection();
-    if (tr) tr.click();                       // ← 修前：裸 .click()
-    var afterClick = selectedLetters() || '（空）';
-    resetSelection();
-    if (tr) ksnTap(tr);                       // ← 修后：事件序列
-    var afterTap = selectedLetters() || '（空）';
+    var trs = targetRows(q);
     var expStr = fmt(q.expect);
+    function mark(v) { return v === expStr ? v + ' ✔' : (v || '空') + ' ✘'; }
+
+    resetSelection(); tapAll(trs, function (r) { r.click(); });   var a = selectedLetters();
+    resetSelection(); tapAll(trs, ksnTap_source);                 var b = selectedLetters();
+    resetSelection(); tapAll(trs, function (r) { ksnTap_synthFixed(r); }); var c = selectedLetters();
+
     lines.push(pad('#' + q.num, 5) + pad(q.typeName, 9) + pad(expStr, 10) +
-      pad(afterClick === expStr ? afterClick + ' ✔' : afterClick + ' ✘', 12) +
-      (afterTap === expStr ? afterTap + ' ✔' : afterTap + ' ✘'));
+      pad(mark(a), 13) + pad(mark(b), 13) + mark(c));
   }
   resetSelection();
   cur = 0; render();

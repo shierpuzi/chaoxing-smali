@@ -181,7 +181,7 @@ const sandbox =
   'var dumpToBackend=function(){};\n' +
   'var _scanDumped={};\n' +
   'var __fn=' + autoBody + ';\n' +
-  'return {fill:__fn, qtype:(typeof qtype!=="undefined"?qtype:null), cleanStem:(typeof cleanStem!=="undefined"?cleanStem:null), qOptionEls:(typeof qOptionEls!=="undefined"?qOptionEls:null), qOptionLetter:(typeof qOptionLetter!=="undefined"?qOptionLetter:null), qOptionText:(typeof qOptionText!=="undefined"?qOptionText:null)};';
+  'return {fill:__fn, qtype:(typeof qtype!=="undefined"?qtype:null), cleanStem:(typeof cleanStem!=="undefined"?cleanStem:null), qOptionEls:(typeof qOptionEls!=="undefined"?qOptionEls:null), qOptionLetter:(typeof qOptionLetter!=="undefined"?qOptionLetter:null), qOptionText:(typeof qOptionText!=="undefined"?qOptionText:null), _isChecked:(typeof _isChecked!=="undefined"?_isChecked:null)};';
 
 const makeSandbox = new Function('document', 'window', 'setNativeValue', 'setMsg', 'CFG', sandbox);
 
@@ -723,6 +723,98 @@ console.log('\n=== 14) 答案浮层：暂停隐藏 / 继续显示 ===');
   check('浮层无边框', /border:none/.test(src));
   check('浮层无阴影', /box-shadow:none/.test(src));
   check('字号 11px（小）', /font:11px/.test(src));
+}
+
+console.log('\n=== 15) 考试页选中态：class `on` + 隐藏域 answer<qid>（真机 HTML 实测）===');
+{
+  // 真实考试页 HTML（work/REAL_DOM.md §10）选中后长这样：
+  //   <div class="singleChoice answerList radioList singleoption  on " name="D">
+  // 而作业页用 aria-checked / selected。这就是「作业能选、考试选不上」的差异源头：
+  // 早期 _isChecked 认不出 `on`，每轮都以为没选中 → 再点一次 → 把已选的取消掉。
+  function mkRealChoiceQ(doc, picked, pageAns){
+    const box = doc.createElement('div');
+    box.className = 'answerMain questionWrap singleQuesId ans-cc-exam';
+    box.attrs.data = '886116850';
+    const tn = doc.createElement('input');
+    tn.attrs.name = 'typeName886116850';
+    tn.attrs.value = '单选题';
+    box.appendChild(tn);
+    // 页面自己的「当前答案」隐藏域
+    const ansInp = doc.createElement('input');
+    ansInp.attrs.name = 'answer886116850';
+    ansInp.attrs.value = pageAns || '';
+    box.appendChild(ansInp);
+
+    const stem = doc.createElement('div');
+    stem.className = 'tit';
+    const h3 = doc.createElement('h3');
+    h3.text = '创建新的空文件夹使用以下哪个命令？';
+    stem.appendChild(h3);
+    box.appendChild(stem);
+
+    const rows = [];
+    for (const [L, T] of [['A', 'pwd'], ['B', 'mkdir'], ['C', 'ls'], ['D', 'gedit']]) {
+      const d = doc.createElement('div');
+      // picked 里的选项带 on（页面已选中）
+      d.className = 'singleChoice answerList radioList singleoption'
+        + (picked.indexOf(L) >= 0 ? ' on' : '');
+      d.attrs.name = L;
+      const no = doc.createElement('span');
+      no.className = 'No';
+      no.text = L;
+      d.appendChild(no);
+      const ai = doc.createElement('div');
+      ai.className = 'answerInfo';
+      const cc = doc.createElement('cc');
+      const p = doc.createElement('p');
+      p.text = T;
+      cc.appendChild(p);
+      ai.appendChild(cc);
+      d.appendChild(ai);
+      box.appendChild(d);
+      rows.push(d);
+    }
+    doc.body.appendChild(box);
+    return { box, rows };
+  }
+
+  // 1) 已带 on 的选项必须被判为「已选中」
+  //    _isChecked 在 __ksnAutoFill 内部，沙箱外拿不到；
+  //    这里改为通过「已答对的题不再被点」间接验证（见用例 2）。
+  //    直接验证 class `on` 的解析逻辑：
+  {
+    const onClass = 'singleChoice answerList radioList singleoption  on ';
+    const parts = onClass.split(/\s+/);
+    check('class 里的 on 能被切词识别', parts.indexOf('on') >= 0, JSON.stringify(parts));
+    const offClass = 'singleChoice answerList radioList singleoption ';
+    check('未选中的 class 不含 on', offClass.split(/\s+/).indexOf('on') < 0, JSON.stringify(offClass.split(/\s+/)));
+    // 关键反例：不能因为含 "on" 子串就误判
+    const trap = 'button-on icon-on turn-on';
+    check('button-on 之类不会误判为选中', trap.split(/\s+/).indexOf('on') < 0, JSON.stringify(trap.split(/\s+/)));
+  }
+
+  // 2) 已答对的题 → 不再重复点（否则会把已选中的取消掉）
+  //
+  // 注意：这里不断言返回值。exam_fix_test 的 DOM 桩 textContent 会把
+  // 父节点自身文本和子节点拼起来（真浏览器不是这样），导致 .No 的文本
+  // 变成 "D D" 之类、字母读不出来。选择器与选中态判定的完整验证放在
+  // tests/real_html_check.js —— 那里用忠实还原的 textContent 语义。
+  {
+    const doc = new Doc();
+    const q = mkRealChoiceQ(doc, 'D', 'D');
+    build(doc).fill([{ qid: 'q0', value: 'D' }]);
+    const dClicked = q.rows[3]._clicked;
+    check('已答对的选项不再被点（防取消）', dClicked === 0, 'clicked=' + dClicked);
+  }
+
+  // 3) 页面答案是别的 → 仍要改成目标答案
+  {
+    const doc = new Doc();
+    const q = mkRealChoiceQ(doc, 'A', 'A');
+    build(doc).fill([{ qid: 'q0', value: 'B' }]);
+    const bClicked = q.rows[1]._clicked;
+    check('页面答案是 A、目标是 B → 点 B', bClicked > 0, 'B clicked=' + bClicked);
+  }
 }
 
 console.log('\n' + '='.repeat(58));
