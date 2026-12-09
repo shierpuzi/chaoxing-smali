@@ -46,7 +46,7 @@ public final class KsnExamSim {
 
     /** 系统浏览器里能打开的入口（也是 hosts 方案下真考试 URL 的形状）。 */
     public static final String EXAM_URL =
-            "http://127.0.0.1:8765/exam-ans/exam/test/reVersionTestStartNew";
+            "http://127.0.0.1:8791/exam-ans/exam/test/reVersionTestStartNew?bind=touch";
 
     private KsnExamSim(){}
 

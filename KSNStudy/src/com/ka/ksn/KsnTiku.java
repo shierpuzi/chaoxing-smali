@@ -22,10 +22,16 @@ import org.json.JSONObject;
  * <p>答案优先级 (硬规则):</p>
  * <pre>
  *   1) 免费库   命中即短路, 不打付费接口、不耗卡密额度
- *   2) 付费库   题库收录的权威答案 (ai_generated=false)
- *   3) 平台 AI  ai_generated=true → **默认拒收** (实测会答错), 返回 null 交大模型兜底
+ *   2) 付费库   只收题库收录的权威答案 (ai_generated=false)
+ *   3) 平台 AI  ai_generated=true → **一律弃用**, 返回 null 交自己的模型重答
  *   4) null     题库都没有 → 调用方走大模型
  * </pre>
+ *
+ * <p><b>关于 ai_generated (用户明确要求的策略):</b><br>
+ *   题库把「AI 兜底生成的答案」也入库, 并用 {@code ai_generated=true} 标记。
+ *   这类答案一律不用 —— 宁可空着交自己的模型, 也不用题库的 AI 答案。
+ *   exact 命中但标记为 AI 时直接 return null, <b>不再往下模糊搜索</b>:
+ *   同一道题模糊搜到的也是同一批 AI 答案, 继续搜只是白耗卡密额度。</p>
  *
  * <p>免费库三个坑 (照抄 Python 参考实现的结论):</p>
  * <ul>
@@ -219,6 +225,23 @@ public class KsnTiku {
         synchronized(POOL_LOCK){ return sTripped; }
     }
 
+    /**
+     * 付费库这一刻是否**真的可用**（能发请求）。
+     *
+     * 两个条件都满足才算可用：
+     *   1) 配了卡密（keyPool 非空）
+     *   2) 没被熔断
+     *
+     * 为什么需要它：调用方要靠这个决定「题库命中了要不要跳过模型」。
+     * 付费库不可用时，免费库的命中不足以支撑「直接交卷不加模型」——
+     * 用户明确要求：无卡密时即使免费库全命中，也必须让模型参与。
+     */
+    public static boolean paidAvailable(KsnAgnes.Cfg cfg){
+        if(cfg==null) return false;
+        if(disabled()) return false;
+        return !keyPool(cfg.tikuKeys).isEmpty();
+    }
+
     /** 卡密池状态 (设置页/日志用; 卡密打码) */
     public static String poolStatus(String rawKeys){
         List<String> ks=keyPool(rawKeys);
@@ -343,26 +366,43 @@ public class KsnTiku {
             if(env!=null && env.optBoolean("success",false)){
                 JSONObject data=env.optJSONObject("data");
                 if(data!=null){
-boolean ai=data.optBoolean("ai_generated",false);
+                    boolean ai=data.optBoolean("ai_generated",false);
+                    // ============================================================
+                    // 策略（用户明确要求）：**标记为 AI 生成的答案一律弃用**，
+                    // 返回 null 交自己的模型重答。
+                    // ------------------------------------------------------------
+                    // 之前的做法是「ai_generated 也收，只做能否填进题型的硬校验」，
+                    // 理由是实测该卡密对选择题 ai_generated 恒为 true 但答案是对的。
+                    // 用户现在要求反过来：宁可不用题库，也不要 AI 生成的答案。
+                    //
+                    // 注意：这里直接 return null 而不是往下走模糊搜索 ——
+                    // 同一次查询里 exact 命中但答案是 AI 生成的，说明题库对这道题
+                    // 只有 AI 答案，模糊搜索拿到的也是同一批，继续搜没意义。
+                    // 交给 KsnAgnes 的模型路径。
+                    // ============================================================
+                    if(ai){
+                        Log.i(TAG,"paid exact 命中但 ai_generated=true → 弃用, 交模型重答");
+                        return null;
+                    }
                     JSONArray items=data.optJSONArray("items");
                     if(items!=null && items.length()>0){
                         JSONObject it=items.optJSONObject(0);
+                        if(it!=null && it.optBoolean("ai_generated",false)){
+                            Log.i(TAG,"paid exact item.ai_generated=true → 弃用, 交模型重答");
+                            return null;
+                        }
 
                         // (1) 最高优先级: 服务端结构化判定 options[].is_correct
-                        // 真机实测: 该卡密对选择题 ai_generated 恒为 true, 但答案是对的
-                        // (8/8 正确, 其中 6 道 ai_generated=true), 且 options[].is_correct
-                        // 直接标出正确项 —— 比 answer.values 文本更可靠。
                         List<String> byFlag=correctOptionTexts(it);
                         if(byFlag!=null && !byFlag.isEmpty()){
                             if(valueUsableForTypeText(byFlag, q)){
-                                Log.i(TAG,"paid exact hit via is_correct: "+byFlag+" ai="+ai);
+                                Log.i(TAG,"paid exact hit via is_correct: "+byFlag);
                                 return byFlag;
                             }
                             Log.i(TAG,"is_correct value not usable for type: "+byFlag);
                         }
 
-                        // (2) 退回 answer.values; 不再仅因 ai_generated 拒收
-                        // (实测该卡密的 AI 答案对选择题准确), 只做「能否填进题型」硬校验
+                        // (2) 退回 answer.values; 只做「能否填进题型」硬校验
                         JSONObject ans=it==null?null:it.optJSONObject("answer");
                         List<String> vals=ans==null?null:valuesOf(ans.opt("values"));
                         if(vals!=null && !vals.isEmpty()){
@@ -388,12 +428,22 @@ boolean ai=data.optBoolean("ai_generated",false);
         if(r2==null || r2.code<200 || r2.code>=300) return null;
         JSONObject env2=safeObj(r2.body);
         if(env2==null || !env2.optBoolean("success",false)) return null;
+        // 模糊搜索这条也要看 AI 标记 —— exact 那条已经挡住了，
+        // 但 exact 可能因为「值是 AI 答案」直接 return null，
+        // 而这里拿到的是同一批题库里另一条（同样 AI 生成）的答案。
+        // 之前只查了 item 级 ai_generated，漏了 data/env 级，
+        // 实测日志正是从这里漏过去的：hit[付费库] → 高级语言。
+        JSONObject envData=env2.optJSONObject("data");
+        if(envData!=null && envData.optBoolean("ai_generated",false)){
+            Log.i(TAG,"paid fuzzy data.ai_generated=true → 弃用, 交模型重答");
+            return null;
+        }
         JSONArray data2=env2.optJSONArray("data");
         if(data2==null) return null;
         for(int i=0;i<data2.length();i++){
             JSONObject it=data2.optJSONObject(i);
             if(it==null) continue;
-            if(it.optBoolean("ai_generated",false)) continue;          // 平台 AI 一律不用
+            if(it.optBoolean("ai_generated",false)) continue;          // item 级 AI 也一律不用
             if(!"complete".equals(it.optString("answer_status",""))) continue;
             JSONObject ans=it.optJSONObject("answer");
             if(ans==null) continue;

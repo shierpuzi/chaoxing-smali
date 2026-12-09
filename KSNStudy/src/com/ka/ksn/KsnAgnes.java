@@ -26,6 +26,11 @@ public class KsnAgnes {
     String reasoningLevels="none,low,medium,high,max";
     int contextWindow=128000, maxTokens=4096, maxBatch=80;
     boolean autoExam=true, autoWork=true, autoQuiz=true, autoSubmit=false;  // 自动 交 卷 默 认 关, 需 用 户 在 设 置 显 式 打 开
+    // 自动翻到下一题。**默认关**：
+    // 一屏多题的卷子上，翻页会把还没填的题跳过去；
+    // 而且翻页后页面重排，正在排队的点击会落到新页面的选项上，把下一题也点乱。
+    // 让用户自己决定要不要开。
+    boolean autoNext=false;
     boolean chainWork=false;   // 串 联 作 业: 一 套 交 完 自 动 回 列 表 开 下 一 套 未 做 的 继 续 答 (默 认 关)
     boolean autoSign=false, faceSign=false, signMock=true, signGesture=false, aiRecheck=false;
     boolean signUseLockLoc=false;   // 定 位 签 到 走 KSN 锁 定 坐 标 (开=屏蔽 真 实 定 位 注 入 锁 定 坐 标; 关=学 习通 真 实 定 位)
@@ -74,7 +79,8 @@ public class KsnAgnes {
           JSONObject a=o.optJSONObject("auto");
           if(a!=null){ x.autoExam=a.optBoolean("exam",true); x.autoWork=a.optBoolean("work",true);
             x.autoQuiz=a.optBoolean("quiz",true); x.autoSubmit=a.optBoolean("submit",false);
-            x.chainWork=a.optBoolean("chain",false); }
+            x.chainWork=a.optBoolean("chain",false);
+            x.autoNext=a.optBoolean("next",false); }
           x.autoSign=o.optBoolean("autoSign",false); x.faceSign=o.optBoolean("faceSign",false); x.signMock=o.optBoolean("signMock",true); x.signGesture=o.optBoolean("signGesture",false); x.aiRecheck=o.optBoolean("aiRecheck",false);
           x.signUseLockLoc=o.optBoolean("signUseLockLoc",false); x.signCodeAuto=o.optBoolean("signCodeAuto",true); x.signAutoMakeup=o.optBoolean("signAutoMakeup",true);
           x.contextMode=o.optString("contextMode","independent");
@@ -172,19 +178,42 @@ public class KsnAgnes {
       tikuVals[slot]=h.value;
     }
     if(hits==0) return null;                    // 全 miss → 纯 模 型
-    if(hits<blocks.length){
-      // 部 分 命 中: 剩 余 题 交 模 型, 题 库 答 案 覆 盖 模 型 结 果
+
+    // ============================================================
+    // 付费库不可用（没填卡密 / 已熔断）时，**不许走「全命中跳过模型」这条捷径**。
+    //
+    // 用户明确要求：免费库即使全命中，只要付费库不可用，模型也必须参与。
+    // 理由很实际：免费库对填空/简答的判定是「有文字就算命中」
+    // （tikuValueFitsType 对 essay 只挡 true/false，「shape」也只是把 vals 拼起来），
+    // 所以它很容易在没有付费库兜底的情况下，用一段不相干的文字把整题占掉，
+    // 模型一次都不跑 —— 表现就是「配了模型却还是用题库」。
+    //
+    // 正常顺序应当是：免费 → 付费 → 模型，前两者都拿不到可信答案才用模型。
+    // ============================================================
+    boolean paidOk = false;
+    try{ paidOk = KsnTiku.paidAvailable(x); }catch(Throwable t){ paidOk = false; }
+
+    if(hits<blocks.length || !paidOk){
+      // 部分命中 → 剩余题交模型；
+      // 全命中但付费库不可用 → 也让模型跑一轮，用它的结果覆盖/补齐。
       String ai=ask(ctx, questionsText, null);
       java.util.Map<Integer,String> amap=aiAnswerMap(ai);
       String[] merged=new String[blocks.length];
       for(int i=0;i<blocks.length;i++){
-        merged[i]=(tikuVals[i]!=null && tikuVals[i].length()>0)? tikuVals[i]
-                 : (amap.containsKey(Integer.valueOf(i))? amap.get(Integer.valueOf(i)) : "");
+        // 付费库可用时：题库优先（权威数据优先）；
+        // 付费库不可用时：**模型优先** —— 因为此时题库只剩免费库，
+        // 它对 essay 的「有文字就算命中」不可信。
+        String tv=(tikuVals[i]!=null && tikuVals[i].length()>0)? tikuVals[i] : null;
+        String mv=amap.containsKey(Integer.valueOf(i))? amap.get(Integer.valueOf(i)) : null;
+        if(tv==null){ merged[i]=mv==null?"":mv; continue; }
+        if(mv==null || mv.length()==0){ merged[i]=tv; continue; }
+        merged[i]= paidOk ? tv : mv;
       }
-      Log.i("KSN-AGNES","题 库 "+hits+"/"+blocks.length+" 命 中, 其 余 模 型");
+      Log.i("KSN-AGNES","题 库 "+hits+"/"+blocks.length+" 命 中, 付费库"
+            +(paidOk?"可用→题库优先":"不可用→模型优先")+", 已合并");
       return buildAnswersJson(merged);
     }
-    Log.i("KSN-AGNES","题 库 全 命 中 "+blocks.length+" 题, 跳 过 模 型");
+    Log.i("KSN-AGNES","题 库 全 命 中 "+blocks.length+" 题, 付费库可用 → 跳过模型");
     return buildAnswersJson(tikuVals, stems);
   }
   private static int indexOf(int[] arr,int v,int def){
@@ -409,15 +438,48 @@ public class KsnAgnes {
   private static String parseResponses(String resp){
     try{
       JSONObject o=new JSONObject(resp);
-      if(o.has("output_text")) return o.optString("output_text","");
+      // output_text 是服务端拼好的最终文本，优先用；为空则继续往下找
+      String ot=o.optString("output_text","");
+      if(ot!=null && ot.trim().length()>0) return ot;
+
       JSONArray out=o.optJSONArray("output");
-      if(out!=null){ StringBuilder sb=new StringBuilder();
-        for(int i=0;i<out.length();i++){ JSONObject it=out.optJSONObject(i); if(it==null)continue;
-          if(it.has("text")){ sb.append(it.optString("text","")); continue; }
+      if(out!=null){
+        StringBuilder answer=new StringBuilder();
+        StringBuilder reasoning=new StringBuilder();
+        for(int i=0;i<out.length();i++){
+          JSONObject it=out.optJSONObject(i);
+          if(it==null) continue;
+          String type=it.optString("type","");
+
+          // ============================================================
+          // 必须**按条目类型分流**，不能把 output 里的文本全拼一起。
+          //
+          // 推理模型的 output 长这样：
+          //   [ {type:"reasoning", content:[{type:"reasoning_text", text:"思考过程…"}]},
+          //     {type:"message",   content:[{type:"output_text",   text:"{\"answers\":…}"}]} ]
+          // 之前不分类型全拼，思考内容排在前面 → tryParseAnswers 从思考过程里
+          // 抓到的第一段 JSON 被当成答案，表现就是「把模型思考内容当输出」。
+          // ============================================================
+          boolean isReasoning = type.contains("reasoning");
+          if(it.has("text")){
+            (isReasoning?reasoning:answer).append(it.optString("text",""));
+            continue;
+          }
           JSONArray cont=it.optJSONArray("content");
-          if(cont!=null){ for(int j=0;j<cont.length();j++){ JSONObject p=cont.optJSONObject(j);
-            if(p!=null) sb.append(p.optString("text","")); } } }
-        if(sb.length()>0) return sb.toString(); }
+          if(cont!=null){
+            for(int j=0;j<cont.length();j++){
+              JSONObject p=cont.optJSONObject(j);
+              if(p==null) continue;
+              String pt=p.optString("type","");
+              boolean partReasoning = pt.contains("reasoning") || isReasoning;
+              (partReasoning?reasoning:answer).append(p.optString("text",""));
+            }
+          }
+        }
+        if(answer.length()>0) return answer.toString();
+        // 没有正式答案才退回思考内容 —— 至少比返回整段原始 JSON 有用
+        if(reasoning.length()>0) return reasoning.toString();
+      }
     }catch(Throwable t){}
     return resp;
   }

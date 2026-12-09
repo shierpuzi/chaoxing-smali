@@ -180,6 +180,10 @@ public class KsnSettingsActivity extends Activity {
         addSwitch(acard,"作业","autoWork");
         addSwitch(acard,"随堂 练习","autoQuiz");
         addSwitch(acard,"自动 交卷","autoSubmit");
+        // 自动翻页默认关。开着的坏处很具体：
+        //   · 一屏多题的卷子会跳过还没答的题
+        //   · 翻页后页面重排，排队中的点击会落到新页面的选项上，把下一题点乱
+        addSwitch(acard,"自动 翻 到 下 一 题 (默 认 关, 建 议 保 持 关 闭)","autoNext");
         addSwitch(acard,"串联 作业 (一 套 交 完 自 动 回 列 表 开 下 一 套 未 做 的)","chainWork");
         addSwitch(acard,"切屏 脱敏 (贴屏 不 上报)","focusPin");
         addSwitch(acard,"识别 元素 自动 答题","elementAutoAnswer");

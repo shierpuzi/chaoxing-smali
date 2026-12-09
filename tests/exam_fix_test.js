@@ -21,6 +21,17 @@ function grabFunc(name) {
   let idx = appSrc.indexOf('function ' + name + '(');
   if (idx < 0) idx = appSrc.indexOf('var ' + name + ' = function');
   if (idx < 0) return '';
+
+  // 某些函数体内有大量注释花括号（例如 tryParseAnswers 里讲 `} else {` 的那段），
+  // 靠配平容易截错。给它们指定「下一个函数/注释起点」当边界，最稳。
+  const STOP = {
+    tryParseAnswers: '// 答 案 是 不 是 一 个 错 误 响 应'
+  };
+  if (STOP[name]) {
+    const stop = appSrc.indexOf(STOP[name], idx);
+    if (stop > idx) return appSrc.slice(idx, stop).replace(/\s+$/, '');
+  }
+
   const b = appSrc.indexOf('{', idx);
   let d = 0, e = -1;
   for (let k = b; k < appSrc.length; k++) {
@@ -28,7 +39,7 @@ function grabFunc(name) {
     if (c === '{') d++;
     else if (c === '}') { d--; if (d === 0) { e = k + 1; break; } }
   }
-  return appSrc.slice(idx, e);
+  return e > 0 ? appSrc.slice(idx, e) : '';
 }
 
 function grabVar(name) {
@@ -169,7 +180,7 @@ class Doc {
 
 // ---------------------------------------------------------------- 沙箱
 const DEPS = ['qOptionEls', 'qOptionElsByStructure', 'qOptionLetter', 'qOptionText', 'qtype', 'imgDataURLs', '_normText',
-              'cleanStem', '_isChoiceType', 'validForChoice', 'splitBlankParts', '_boolOf'].map(grabFunc).filter(Boolean).join('\n');
+              'cleanStem', '_isChoiceType', 'validForChoice', 'splitBlankParts', '_boolOf', 'tryParseAnswers'].map(grabFunc).filter(Boolean).join('\n');
 
 const autoStart = appSrc.indexOf('window.__ksnAutoFill=function(answers){');
 if (autoStart < 0) { console.error('找不到 __ksnAutoFill'); process.exit(1); }
@@ -195,7 +206,7 @@ const sandbox =
   'var BRIDGE=null;\n' +
   'var ksnDiag=function(){};\n' +
   'var __fn=' + autoBody + ';\n' +
-  'return {fill:__fn, qtype:(typeof qtype!=="undefined"?qtype:null), cleanStem:(typeof cleanStem!=="undefined"?cleanStem:null), qOptionEls:(typeof qOptionEls!=="undefined"?qOptionEls:null), qOptionLetter:(typeof qOptionLetter!=="undefined"?qOptionLetter:null), qOptionText:(typeof qOptionText!=="undefined"?qOptionText:null), _isChecked:(typeof _isChecked!=="undefined"?_isChecked:null)};';
+  'return {fill:__fn, qtype:(typeof qtype!=="undefined"?qtype:null), cleanStem:(typeof cleanStem!=="undefined"?cleanStem:null), qOptionEls:(typeof qOptionEls!=="undefined"?qOptionEls:null), qOptionLetter:(typeof qOptionLetter!=="undefined"?qOptionLetter:null), qOptionText:(typeof qOptionText!=="undefined"?qOptionText:null), _isChecked:(typeof _isChecked!=="undefined"?_isChecked:null), tryParseAnswers:(typeof tryParseAnswers!=="undefined"?tryParseAnswers:null)};';
 
 const makeSandbox = new Function('document', 'window', 'setNativeValue', 'setMsg', 'CFG', sandbox);
 
@@ -828,6 +839,43 @@ console.log('\n=== 15) 考试页选中态：class `on` + 隐藏域 answer<qid>�
     build(doc).fill([{ qid: 'q0', value: 'B' }]);
     const bClicked = q.rows[1]._clicked;
     check('页面答案是 A、目标是 B → 点 B', bClicked > 0, 'B clicked=' + bClicked);
+  }
+}
+
+console.log('\n=== 16) 推理模型的思考内容不能被当成答案（真机截图复现）===');
+{
+  // 真机日志/浮层实际看到的内容：
+  //   我们需要回答 single 题。q0 答案 B。只输出 JSON。注意题号是 [0]。
+  //   输出 {"answers":[{"qid":"q0","value":"B"}]}。
+  // 旧实现用贪婪正则 \{[\s\S]*"answers"[\s\S]*\} 会把整段（含自然语言）
+  // 当成 JSON，parse 必然失败 → 「已取到答案但未填进去」。
+  const doc = new Doc();
+  const sb = build(doc);
+  const tp = sb.tryParseAnswers;
+  check('tryParseAnswers 已导出', typeof tp === 'function', typeof tp);
+
+  if (typeof tp === 'function') {
+    const reasoning = '我们需要回答 single 题。q0 答案 B。只输出 JSON。注意题号是 [0]。输出 {"answers":[{"qid":"q0","value":"B"}]}。';
+    const a1 = tp(reasoning);
+    check('思考文本里能抠出 answers', Array.isArray(a1) && a1.length === 1, JSON.stringify(a1));
+    check('抠出的答案是 B', Array.isArray(a1) && a1[0] && a1[0].value === 'B',
+      JSON.stringify(a1 && a1[0]));
+
+    // 纯 JSON 仍然正常
+    const a2 = tp('{"answers":[{"qid":"q0","value":"ACD"}]}');
+    check('纯 JSON 正常解析', Array.isArray(a2) && a2[0].value === 'ACD', JSON.stringify(a2));
+
+    // ```json 围栏
+    const a3 = tp('```json\n{"answers":[{"qid":"q0","value":"C"}]}\n```');
+    check('去掉代码块围栏', Array.isArray(a3) && a3[0].value === 'C', JSON.stringify(a3));
+
+    // 思考里出现花括号干扰，但不能被误当成答案
+    const a4 = tp('思考：选项有 {A,B,C,D} 四个。最终 {"answers":[{"qid":"q0","value":"D"}]}');
+    check('干扰花括号不影响取值', Array.isArray(a4) && a4[0].value === 'D', JSON.stringify(a4));
+
+    // 完全没有 answers 时必须返回 null，不能瞎给
+    const a5 = tp('我不知道答案');
+    check('无 answers 返回 null', a5 === null, JSON.stringify(a5));
   }
 }
 

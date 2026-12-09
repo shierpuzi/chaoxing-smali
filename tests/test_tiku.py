@@ -14,6 +14,7 @@ Java 侧 _norm / similarity / matchOptions 的语义在这里 1:1 复刻。
 """
 import json
 import os
+import re
 import sys
 import unicodedata
 import urllib.request
@@ -250,6 +251,42 @@ def main():
     else:
         vals, why = paid_solve('一定不存在的题目ZZZQQQ99999', ['A', 'B'], 'single_choice')
         check('未收录返回 miss', vals is None and why == 'miss', why)
+
+    print('\n=== 8) 源码策略：ai_generated 一律弃用（防回退）===')
+    # 这条不联网，直接读 KsnTiku.java 检查实现。
+    # 用户明确要求：标记为 AI 的答案不用，交自己的模型重答。
+    # 以前实现是"ai 也收，只校验题型"，被人改回去过，这里钉住。
+    src_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            'KSNStudy', 'src', 'com', 'ka', 'ksn', 'KsnTiku.java')
+    ksrc = open(src_path, encoding='utf-8').read()
+    check('exact 里有 ai 弃用分支', 'ai_generated=true → 弃用' in ksrc,
+          '找不到注释标记')
+    check('ai 为真时 return null', re.search(
+        r'if\s*\(\s*ai\s*\)\s*\{[^}]*return\s+null\s*;', ksrc) is not None,
+        '没找到 if(ai){...return null;}')
+    # 确认没有"ai 也收"的老注释残留
+    check('不再有"不再仅因 ai_generated 拒收"的老逻辑',
+          '不再仅因 ai_generated 拒收' not in ksrc)
+
+    print('\n=== 9) 付费库不可用时不许跳过模型（防回退）===')
+    # 用户明确要求：免费库即使全命中，只要付费库不可用（无卡密/熔断），
+    # 模型也必须参与。以前是 hits==blocks.length 就直接 return，模型不跑。
+    agnes_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              'KSNStudy', 'src', 'com', 'ka', 'ksn', 'KsnAgnes.java')
+    asrc = open(agnes_path, encoding='utf-8').read()
+    check('存在 paidAvailable 判定调用', 'KsnTiku.paidAvailable(x)' in asrc)
+    check('合并分支覆盖 !paidOk', re.search(r'if\s*\(\s*hits\s*<\s*blocks\.length\s*\|\|\s*!\s*paidOk\s*\)', asrc) is not None)
+    check('付费库不可用时模型优先',
+          'paidOk ? tv : mv' in asrc)
+    # 旧行为必须消失：全命中无条件跳过模型
+    check('不再无条件"全命中跳过模型"',
+          not re.search(r'\}\s*\n\s*Log\.i\("KSN-AGNES","题 库 全 命 中 "\s*\+\s*blocks\.length\s*\+\s*" 题, 跳 过 模 型"\)', asrc))
+
+    tiku_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                             'KSNStudy', 'src', 'com', 'ka', 'ksn', 'KsnTiku.java')
+    tsrc = open(tiku_path, encoding='utf-8').read()
+    check('KsnTiku 提供 paidAvailable', 'public static boolean paidAvailable' in tsrc)
+    check('paidAvailable 检查卡密非空', 'keyPool(cfg.tikuKeys).isEmpty()' in tsrc)
 
     print('\n' + '=' * 50)
     print('通过 %d / %d' % (len(PASS), len(PASS) + len(FAIL)))

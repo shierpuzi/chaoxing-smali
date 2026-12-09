@@ -12,7 +12,18 @@
   if (window.__KSN_L) return; window.__KSN_L = 1;
 
   var host = (location.hostname||"");
-  var okDomain = /chaoxing|superstar|course|ocs|welearn|xuexitong/i.test(host) || host==="";
+  // 域名白名单：只在这些站点上跑，避免脚本被其它页面加载时误动作。
+  //
+  // 但本地复现/测试页（127.0.0.1 / localhost / 局域网 IP）也要放行 ——
+  // 否则「模拟进入考试页」打开的仿真页会被这里直接 return 掉，
+  // 表现就是「注入成功、日志一条都没有」，非常难查。
+  // 放行条件：本机回环、私有网段，或者 URL 里带考试/作业路径特征。
+  var isLocal = /^(127\.|localhost$|::1$|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(host);
+  var looksLikeExamUrl = /exam-ans|exam\/test|work\/do|reHomework|doHomeWork/i.test(location.href||"");
+  var okDomain = /chaoxing|superstar|course|ocs|welearn|xuexitong/i.test(host)
+                 || host===""
+                 || isLocal
+                 || looksLikeExamUrl;
   if (!okDomain) return;
 
   var BRIDGE = (typeof window.kaKsnBridge!=="undefined")? window.kaKsnBridge : null;
@@ -810,6 +821,12 @@
   }
   // 面板开关: 自动答题 按 考试/作业/随堂 分科; 自动交; 切屏脱敏
   function autoGate(type){ if(!CFG || !CFG.auto) return true; return !!CFG.auto[type]; }
+  // 自动翻页开关。**默认关**：
+  //   · 一屏多题的卷子上翻页会跳过还没答的题
+  //   · 翻页后页面重排，正在排队的原生点击会落到新页面的选项上，
+  //     把下一题也点乱（实测「多选题乱选」就是翻页 + 坐标失效叠加）
+  // 只有用户在设置里显式打开才翻。
+  function autoNextOn(){ try{ return !!(CFG && CFG.auto && CFG.auto.next); }catch(_){ return false; } }
   function focusPinOn(){ return !CFG || CFG.focusPin!==false; }
   // ---------- 总开关: 原生侧「双击标题」触发 __KSN_SET(true/false) → 继续/暂停 全部自动答题 ----------
   // ksnOn=false 时 doScan/doAI/homePagerTick/ksnSubmit 全部早退，不会再发请求、不会翻页、不会交卷。
@@ -826,7 +843,11 @@
       var g=(typeof autoGate==="function")?(function(){try{return JSON.stringify({exam:autoGate("exam"),work:autoGate("work")});}catch(_){return "?";}})():"-";
       var msg="DIAG "+why+" on="+ksnOn+" pageKind="+(typeof pageKind==="function"?pageKind():"-")
               +" auto="+g;
+      // 优先走桥（会落到 logcat 的 KSN tag）
       if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(msg); }catch(_){} }
+      // 桥不可用时退回 console —— 至少能在 WebView 调试里看到，
+      // 也避免「诊断本身因为桥没绑上而完全静默」。
+      try{ if(log) log("[KSN] "+msg); }catch(_){}
     }catch(_){}
   }
   window.__ksnDiag=ksnDiag;
@@ -855,7 +876,48 @@
       ksnSession.qa.push({q:batchText(qs).slice(0,80), a:a}); if(ksnSession.qa.length>6) ksnSession.qa.shift(); }catch(_){} }
   function ksnResetSession(){ ksnSession.id=""; ksnSession.qa=[]; }   // 交 卷/换 考 后 清 空 = 新 开 对 话
   function curPageNum(){ var b=document.querySelector('li.spancard b, .AnswerCard b'); if(b){ var m=(b.textContent||"").match(/(\d+)\s*\/\s*(\d+)/); if(m) return m[1]; } return "0"; }
-  function tryParseAnswers(content){ try{ var m=content.match(/\{[\s\S]*"answers"[\s\S]*\}/); var o=JSON.parse(m?m[0]:content); if(Array.isArray(o.answers))return o.answers; }catch(_){} return null; }
+  // 从响应里解析出 answers 数组。
+  //
+  // 旧实现是 content.match(/\{[\s\S]*"answers"[\s\S]*\}/) —— **贪婪**匹配，
+  // 从文本里第一个 { 一路吞到最后一个 }。推理模型的输出常常长这样：
+  //   我们需要回答 single 题。q0 答案 B。只输出 JSON。注意题号是 [0]。
+  //   输出 {"answers":[{"qid":"q0","value":"B"}]}。
+  // 贪婪匹配会把整段（含前后的自然语言）当成 JSON，JSON.parse 必然失败
+  // → 表现就是「取到答案但没填进去」。
+  //
+  // 现在改成：把文本里所有「花括号配平的片段」都试一遍，**从后往前**试
+  // （答案通常在说明之后），取第一个能解析出 answers 数组的。
+  function tryParseAnswers(content){
+    var txt=(""+content);
+    // 先把 ```json 代码块围栏去掉
+    txt=txt.replace(/```[a-zA-Z]*\s*/g,"").replace(/```/g,"");
+    // 直接就是纯 JSON 的情况，先试一次（最快）
+    try{ var o0=JSON.parse(txt.trim()); if(o0&&Array.isArray(o0.answers))return o0.answers; }catch(_){}
+    // 收集所有配平的 {...} 片段
+    var spans=[];
+    for(var i=0;i<txt.length;i++){
+      if(txt.charAt(i)!=="{") continue;
+      var depth=0, inStr=false, esc=false;
+      for(var j=i;j<txt.length;j++){
+        var ch=txt.charAt(j);
+        if(esc){ esc=false; continue; }
+        if(ch==="\\"){ esc=true; continue; }
+        if(ch==='"'){ inStr=!inStr; continue; }
+        if(inStr) continue;
+        if(ch==="{") depth++;
+        else if(ch==="}"){ depth--; if(depth===0){ spans.push([i,j]); i=j; break; } }
+      }
+    }
+    // 从后往前试：答案一般写在思考之后
+    for(var k=spans.length-1;k>=0;k--){
+      var seg=txt.slice(spans[k][0], spans[k][1]+1);
+      if(seg.indexOf('"answers"')<0) continue;
+      try{ var o=JSON.parse(seg); if(o&&Array.isArray(o.answers))return o.answers; }catch(_){}
+    }
+    // 最后再退回老办法（有些端点的响应不是标准 JSON）
+    try{ var m=txt.match(/\{[\s\S]*"answers"[\s\S]*\}/); var o2=JSON.parse(m?m[0]:txt); if(Array.isArray(o2.answers))return o2.answers; }catch(_){}
+    return null;
+  }
   // 答 案 是 不 是 一 个 错 误 响 应 (未 配 key / 端 点 / 鉴 权 / 超 时 / HTTP 错 …): 是 → 不 填 错 误 文 本, 不 自 动 交 卷
   function isErrResp(r){ var s=(""+r).trim(); if(!s)return true;
     if(/^ERR:?/i.test(s)||/^no protocol/i.test(s))return true;
@@ -1093,34 +1155,77 @@
       // 原生注入走 kaKsnBridge.ksnNativeTap(px,py)，用元素的中心页面坐标。
       //
       // 刻意**不点父元素**：选项的父级是整题容器，点它会误触别的选项。
+      // ============ 延迟点击（坐标在执行时才计算）============
+      //
+      // 为什么需要它：原生队列是 1 秒一次串行的，而 JS 当初提交时算的
+      // getBoundingClientRect 到执行那一刻可能已经不准了 —— 页面重排、
+      // 折叠展开、图片加载完都会让选项位移。
+      // 实测现象正是「多选题乱选」：点 A 对了，点 C 落到 B 上，偏移正好一个行高。
+      //
+      // 做法：把要点的元素登记成一个 token（挂在 window 上），
+      // 原生到点执行时通过 evaluateJavascript 调 __ksnTapPoint(token)
+      // 拿**当前**坐标，再注入 MotionEvent。
+      var _pendingTaps={};
+      var _tapTokenSeq=0;
+      window.__ksnTapPoint=function(token){
+        try{
+          var rec=_pendingTaps[token];
+          if(!rec) return "";
+          var el=rec.el;
+          if(!el || !el.getBoundingClientRect) return "";
+          // 元素已被移除（页面换了）→ 返回空，原生放弃这次点击
+          if(!document.body || !document.body.contains(el)) return "";
+          var r=el.getBoundingClientRect();
+          if(!r || r.width<=0 || r.height<=0) return "";
+          return JSON.stringify({x:r.left+r.width/2, y:r.top+r.height/2});
+        }catch(_){ return ""; }
+      };
+      window.__ksnTapDone=function(token){
+        try{ delete _pendingTaps[token]; }catch(_){ return 1; }
+        return 1;
+      };
+      function ksnTapDeferred(el){
+        try{
+          if(!el) return null;
+          if(!(BRIDGE && typeof BRIDGE.ksnNativeTapDeferred==="function")) return null;
+          _tapTokenSeq++;
+          var token="t"+_tapTokenSeq+"_"+Date.now();
+          _pendingTaps[token]={el:el};
+          var r=BRIDGE.ksnNativeTapDeferred(token);
+          if(r!=="ok"){ try{ delete _pendingTaps[token]; }catch(_){} return null; }
+          return token;
+        }catch(_){ return null; }
+      }
+
       function ksnTap(el){
         if(!el) return;
+        // ① 延迟点击：坐标由原生在执行那一刻回调页面来取，最准。
+        var dfd=ksnTapDeferred(el);
+        if(dfd) return true;
         var tapped=false;
         var rc=null;
         try{ rc=el.getBoundingClientRect?el.getBoundingClientRect():null; }catch(_){}
         var cx=rc?(rc.left+(rc.width||0)/2):0, cy=rc?(rc.top+(rc.height||0)/2):0;
 
         // ① 原生注入真实触摸（最可靠）。
-        //    JS 造出来的事件 isTrusted 恒为 false，页面若用可信事件判断会直接忽略；
-        //    只有系统侧注入的 MotionEvent 才是真手指。
+        //    ★ 原生注入一旦成功，就**不再**发合成事件与 click ——
+        //    否则一次调用等于点两三下：在 toggle 语义的选项上
+        //    会把刚选中的又取消掉。多选题要点 3~4 个字母，最容易踩到。
         try{
           if(BRIDGE && typeof BRIDGE.ksnNativeTap==="function" && cx>0 && cy>0){
-            BRIDGE.ksnNativeTap(cx, cy);
-            tapped=true;
+            var r=BRIDGE.ksnNativeTap(cx, cy);
+            if(r==="ok"){ tapped=true; return true; }
           }
         }catch(e){ ksnDiag("ksnTap native err "+e); }
 
-        // ② 合成事件序列（原生注入不可用时兜底；也能触发只监听 DOM 事件的页面）
+        // ② 合成事件序列（原生注入不可用时兜底）
         var mo={bubbles:true,cancelable:true,view:window,button:0,
                 clientX:cx,clientY:cy,screenX:cx,screenY:cy,pageX:cx,pageY:cy};
         var sentTouch=false;
         try{
-          // ⚠ 关键：changedTouches 是 sequence<Touch>，传**普通对象**会让
-          //    new TouchEvent 直接抛 TypeError：
-          //      Failed to convert value to 'Touch'
-          //    而这里原先是 try{}catch(_){} 全吞掉的 —— 于是 touch 事件
-          //    一个都没发出去，表现就是「日志说点了、卷面没反应」。
-          //    这个 bug 藏了一整轮，就因为抛错时日志里一个字都没有。
+          // ⚠ 关键：changedTouches 是 sequence<Touch>，传普通对象会抛 TypeError
+          //    （Failed to convert value to 'Touch'），而原先被 try{}catch(_){} 吞掉，
+          //    于是 touch 事件一个都没发出去 —— 这个 bug 藏了一整轮。
           if(typeof Touch==="function" && typeof TouchEvent==="function"){
             var mkTouch=function(){
               return new Touch({identifier:Date.now()%100000, target:el,
@@ -1137,23 +1242,15 @@
           }
         }catch(e){ ksnDiag("ksnTap touch err "+(e&&e.message?e.message:e)); }
 
-        // ③ 鼠标序列 + **只发一次 click**
-        //    原实现 MouseEvent("click") 之后又 el.click()，等于点了两下：
-        //    在只认 click 的页面上会把刚选中的又 toggle 回去（实测 6/8→4/8）。
-        //    所以这里二选一：能构造 MouseEvent 就只用它，否则退回 el.click()。
-        var sentClick=false;
-        try{
-          el.dispatchEvent(new MouseEvent("mousedown",mo)); sentClick=true;
-          el.dispatchEvent(new MouseEvent("mouseup",mo));
-        }catch(_){}
-        if(!sentClick){
-          // MouseEvent 构造不可用 → 退回原生 click
-          try{ el.click(); }catch(_){}
-        }else{
-          try{
-            el.dispatchEvent(new MouseEvent("click",mo));
-          }catch(_){ try{ el.click(); }catch(_){ } }
-        }
+        // ③ 只发**一次** click。
+        //    原先是 MouseEvent("click") 之后又 el.click()，等于点两下，
+        //    在只认 click 的页面上会把刚选中的 toggle 回去（实测 6/8→4/8）。
+        //    但也不能因为发过 touch 就完全不发 click —— 只认 click 的页面
+        //    会一个事件都收不到（实测 bind=click 8/8 → 1/8）。
+        //    正确做法：touch 之后**仍然**补一次 click，只是绝不重复补。
+        try{ el.dispatchEvent(new MouseEvent("mousedown",mo)); }catch(_){}
+        try{ el.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
+        try{ el.dispatchEvent(new MouseEvent("click",mo)); }catch(_){ try{ el.click(); }catch(_){} }
         return tapped || sentTouch;
       }
       function _optionGroups(){        var groups=[];
@@ -1443,37 +1540,35 @@
             ksnDiag("fill: spans="+grp.spans.length+" letters=["+dbg.join(",")+"] want="+ch+" raw="+(""+(ans&&ans.value)).slice(0,30));
           }catch(_){}
           if(ch.length){
+            // 先把要点的元素收集起来
+            var _targets=[];
             for(var c=0;c<grp.spans.length;c++){
               var L=qOptionLetter(grp.spans[c]);
-              // 已经选中的不要再点一次 —— 真机的 .check_answer 不会自己取消，
-              // 但复现页/部分版本是 toggle，点两次等于没选。统一在这里挡掉。
               if(L && ch.indexOf(L)>=0 && !_isChecked(grp.spans[c]) && _tapGuardOk(grp.spans[c])){
-                try{
-                  var _el=grp.spans[c], _L=L;
-                  ksnTap(_el); clicked=true;
-                  // 点完读回选中态，不一致就补一次。
-                  //
-                  // 为什么必须要这个闭环：
-                  //   页面若同时监听 touch 与 click、且自己不防重（仿真里的
-                  //   bind=both-naive），一次完整触摸序列会 toggle 两次 →
-                  //   看起来点了、其实被翻回去了。合成事件层面无解，
-                  //   只能「点一次 → 读回 → 不对再点一次」。
-                  setTimeout(function(){
-                    try{
-                      var ok=_isChecked(_el);
-                      if(!ok){
-                        ksnDiag("afterTap "+_L+" checked=false → 补点一次");
-                        ksnTap(_el);
-                        setTimeout(function(){
-                          try{ ksnDiag("retap "+_L+" checked="+_isChecked(_el)); }catch(_){}
-                        },300);
-                      }else{
-                        ksnDiag("afterTap "+_L+" checked=true");
-                      }
-                    }catch(_){}
-                  },350);
-                }catch(_){}
+                _targets.push({el:grp.spans[c], letter:L});
               }
+            }
+            if(_targets.length){
+              clicked=true;
+              // 把要点的选项**一次性提交**给原生队列。
+              // 原生侧（KsnInject.ksnNativeTapQueued）会用 1 秒间隔串行发出，
+              // 保证每次都是独立完整手势，不会被页面的点击节流或
+              // Android 的事件去抖吃掉。
+              //
+              // 为什么不在 JS 里自己 setTimeout 排队：
+              //   JS 定时器在 WebView 里会被页面导航、后台切换打断，
+              //   一旦页面换了，后面的点击就落到新页面上，非常危险。
+              //   原生 Handler 队列不受页面生命周期影响。
+              for(var tk=0;tk<_targets.length;tk++){
+                try{ ksnTap(_targets[tk].el); }catch(_){}
+              }
+              // 标记「点击队列占用到什么时候」：1 秒一次，最后一个点完再加 600ms 余量。
+              // ksnChainNext / homePagerTick 都会看这个，期间绝不翻页。
+              try{
+                window.__ksnTappingUntil = Date.now() + _targets.length*1000 + 600;
+              }catch(_){}
+              ksnDiag("multi 提交 "+_targets.length+" 个点击(1s 间隔): "
+                      +_targets.map(function(x){return x.letter;}).join(""));
             }
           }
           // 字母没匹配上 → 按选项文字匹配（模型/题库常返回中文原文）
@@ -1493,7 +1588,9 @@
                 if(txt.indexOf(target)>=0){ if(!exact){ bi=c2; bl=999999; } }
                 else if(target.indexOf(txt)>=0 && txt.length>bl && !exact){ bi=c2; bl=txt.length; }
               }
-              if(bi>=0 && !_isChecked(grp.spans[bi])){ try{ ksnTap(grp.spans[bi]); clicked=true; }catch(_){} }
+              if(bi>=0 && !_isChecked(grp.spans[bi])){
+                try{ ksnTap(grp.spans[bi]); clicked=true; }catch(_){}
+              }
             }
           }
           if(clicked){ _handled=true; _filled++; }
@@ -1709,6 +1806,14 @@
   function ksnChainNext(){
     try{
       if(!ksnOn || window.__ksnSubmitted) return;
+      // 自动翻页默认关。翻页会把排队中的原生点击打到新页面上，
+      // 也会跳过一屏多题里还没答的题。
+      if(!autoNextOn()) return;
+      // 点击队列还在跑 → 绝不翻页。
+      // 原生侧点击是 1 秒一次串行的，多选题要点 3 个就占 3 秒；
+      // 如果这期间翻页，剩下的点击会落到新页面的选项上，
+      // 把下一题也点乱。等队列排空再翻。
+      if(window.__ksnTappingUntil && Date.now() < window.__ksnTappingUntil) return;
       if(!ksnLastAnswerValid) return;          // 答 案 不 有 效 (模 型 错/未 配) → 不 翻 不 交
       if(!pageKind()) return;
       var b=document.querySelector("li.spancard b, .AnswerCard b");
@@ -1968,6 +2073,23 @@
   }
   var answeredKey="";
   var _diagTicks=0;
+  // 心跳：最原始的存在证明。
+  // 不依赖 pageKind / ksnOn / CFG，只要脚本活着就会打。
+  // 用来区分「脚本没跑」「跑了但被门控挡住」这两种完全不同的故障。
+  try{
+    setInterval(function(){
+      try{
+        _diagTicks++;
+        if(_diagTicks % 5 !== 1) return;
+        var hb="HEART on="+ksnOn+" bridge="+(BRIDGE?1:0)
+               +" pk="+(typeof pageKind==="function"?(""+pageKind()):"-")
+               +" u="+(""+(location.hostname||"")).slice(0,20);
+        try{ if(log) log("[KSN] "+hb); }catch(_){}
+        if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(hb); }catch(_){} }
+      }catch(_){}
+    },1000);
+  }catch(_){}
+
   setInterval(function(){
     if(!ksnOn){
       // 每 5 秒说一次「我还关着」，否则页面看起来在空转
@@ -2178,6 +2300,10 @@
   function homePagerTick(){
     try{
       if(!ksnOn) return;
+      // 自动翻页默认关（设置页可开）
+      if(!autoNextOn()) return;
+      // 点击队列还在跑 → 不翻页（否则剩下的点击会落到下一题上）
+      if(window.__ksnTappingUntil && Date.now() < window.__ksnTappingUntil) return;
       if(!/work\/(dowork|task|phone)|doHomeWork|exam\/(do|test|phone)|exam-ans|onlineexam/i.test(location.href)) return;
       if(document.querySelectorAll("span[orichoice]").length===0 && !document.querySelector("input[type=text],textarea,[contenteditable=true]")) return; // 非 单题 页
       var b=document.querySelector("li.spancard b, .AnswerCard b");

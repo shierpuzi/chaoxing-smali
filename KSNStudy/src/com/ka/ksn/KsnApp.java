@@ -67,7 +67,42 @@ public final class KsnApp {
         // 常驻服务（前台服务保活 + 签到循环）。KsnAttach 也会拉，这里是更早的兜底。
         try { KsnMonitorService.start(app); } catch (Throwable t) { Log.w(TAG, "monitor: " + t); }
 
+        // ★ 页面生命周期分发必须在这里也注册一次。
+        //
+        // 踩过的坑：真机 manifest 里的 Application 是
+        //   com.chaoxing.mobile.AppApplication
+        // （不是 KsnBoot），smali 补丁在它里面直接调的是 KsnApp.boot()。
+        // 而 boot() 原先**只**起监控服务 + 播种配置，不注册 ActivityLifecycleCallbacks；
+        // 注册写在 attach() 里，attach() 那条路在真机上没被走到。
+        // 结果：答题引擎的页面分发完全不存在 ——
+        //   logcat 里只有 "boot done"，没有 "lifecycle registered"，
+        //   也没有任何 "INJECT start"，考试/作业页都不注入。
+        // 这里补上，并且用同一个 sLifecycleRegistered 标志保证幂等
+        // （attach() 那条路也调，重复注册不会出问题但也别重复）。
+        try { ensureLifecycle(app); } catch (Throwable t) { Log.e(TAG, "boot ensureLifecycle: " + t); }
+
         Log.i(TAG, "boot done in " + (System.currentTimeMillis() - t0) + "ms (smali 版)");
+    }
+
+    /** 页面生命周期分发的唯一注册入口。幂等。
+     *
+     *  boot() 与 attach() 都要调它 —— 真机上走的是 boot()（manifest 里的
+     *  Application 是 com.chaoxing.mobile.AppApplication，smali 补丁调 boot）。
+     *  原先只有 attach() 注册，导致答题引擎的页面分发完全不存在。 */
+    private static boolean sLifecycleRegistered = false;
+    private static void ensureLifecycle(Application app){
+        if (app == null) return;
+        synchronized (KsnApp.class) {
+            if (sLifecycleRegistered) return;
+            sLifecycleRegistered = true;
+        }
+        try {
+            app.registerActivityLifecycleCallbacks(new KsnLifecycle());
+            Log.i(TAG, "lifecycle registered");
+        } catch (Throwable t) {
+            synchronized (KsnApp.class) { sLifecycleRegistered = false; }
+            Log.e(TAG, "register lifecycle fail: " + t);
+        }
     }
 
     /** 进程级初始化。幂等，只跑一次。由 KsnBoot.onCreate 调用。 */
@@ -85,10 +120,7 @@ public final class KsnApp {
         try { KsnConfig.markOnboarded(app); } catch (Throwable t) { Log.w(TAG, "markOnboarded: " + t); }
 
         // 2) 页面生命周期分发（替代原来的逐个 smali 注入点）
-        try {
-            app.registerActivityLifecycleCallbacks(new KsnLifecycle());
-            Log.i(TAG, "lifecycle registered");
-        } catch (Throwable t) { Log.e(TAG, "register lifecycle fail: " + t); }
+        try { ensureLifecycle(app); } catch (Throwable t) { Log.e(TAG, "register lifecycle fail: " + t); }
 
         // 3) 自更新检查（延迟 3s 等首个 Activity 起来再弹，Application 里 startActivity 会被拒）
         //    首启引导页已按需求去掉：不弹 KsnOnboard，配置走设置页里改。

@@ -304,14 +304,45 @@ public class KsnInject {
         try{ wv.getSettings().setAllowFileAccessFromFileURLs(true); }catch(Throwable _){}
         try{ wv.getSettings().getClass().getMethod("setAllowUniversalFileAccess", boolean.class).invoke(wv.getSettings(), true); }catch(Throwable _){} }catch(Throwable t){}
       // 桥 名 必 须 唯 一: 学 习通 自 己 的 webview 也 注 册 "androidjsbridge" → 同 名 注 册 被 静 默 忽 略, 改 独 占 名 kaKsnBridge.
-      // sJsAttached 守 卫: 已 注 过 不 重 注; 注 册 失 败 下 tick 自 动 再 试
-      try{ if(!sJsAttached.contains(wv)){ wv.addJavascriptInterface(new KsnBridge(ctx),"kaKsnBridge"); sJsAttached.add(wv); if(n<5) Log.i(TAG,"JSI kaKsnBridge attached "+u.substring(0,Math.min(50,u.length()))); } }catch(Throwable t){ if(n<5) Log.i(TAG,"JSI attach err "+t); }
+      //
+      // ★ 关键：addJavascriptInterface 的注册会被**页面导航清掉**。
+      //   学习通是 WebView 池 + 频繁换页，注册早了等于没注册。
+      //   实测 PROBE 拿到 "bridge=undefined inj=1" —— 脚本都在跑，桥却不存在，
+      //   导致所有 ksnDump / ksnNativeTap 调用全部失效（这也是一整天
+      //   「日志为空、诊断静默」的真正原因）。
+      //   所以不能只注一次：每 tick 都探一次，缺了就重注。
+      try{
+        final WebView wvFinal=wv;
+        wv.evaluateJavascript("(function(){try{return (typeof window.kaKsnBridge);}catch(e){return 'err';}})()",
+          new android.webkit.ValueCallback<String>(){
+            public void onReceiveValue(String v){
+              try{
+                boolean missing = (v==null) || v.contains("undefined") || v.contains("err");
+                if(missing){
+                  try{
+                    wvFinal.addJavascriptInterface(new KsnBridge(ctx), "kaKsnBridge");
+                    sJsAttached.add(wvFinal);
+                    Log.i(TAG,"JSI 桥缺失 → 重新注册 kaKsnBridge (n="+n+")");
+                  }catch(Throwable t){ Log.i(TAG,"JSI 重注册失败 "+t); }
+                }
+              }catch(Throwable t){}
+            }
+          });
+      }catch(Throwable t){ if(n<5) Log.i(TAG,"JSI probe err "+t); }
       try{ attachWebMsg(wv, ctx); }catch(Throwable t){}      // 二 路 桥 (本 机 无 此 法 时 静 默 跳 过)
       try{ ensurePageBridge(wv); }catch(Throwable t){}         // 接 桥: 桥 在 就 不 刷 (不 转 圈); 桥 缺 才 原 地 刷 一 次
       // 后 台 挂 机 保 活: 每 tick 强 制 一 次 onResume, 学 习通 退 后 台 时 它 会 把 webview 置 paused (JS 挂 起 → 答 题/签 到 停),
       // 这 里 拉 回 resumed → webview JS 继 续 跑 (配 合 常 驻 服 务 保 进 程 + 唤 起 锁 保 CPU = 后 台 自 动 操 作 不 停)
       try{ wv.onResume(); }catch(Throwable t){}
       wv.evaluateJavascript(boot,new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String v){ if(n<3) Log.i(TAG,"INJECT boot -> "+v+" "+(u==null?"":u.substring(0,Math.min(40,u.length())))); }});
+      // 每 tick 探一次页面内真实状态。
+      // 之前只能靠页面自己调桥打日志，桥一哑就完全看不见；
+      // 这里由**原生主动问**，不依赖页面是否愿意上报。
+      if(n%4==0){
+        wv.evaluateJavascript(
+          "(function(){try{return 'PROBE bridge='+(typeof window.kaKsnBridge)+' inj='+(window.__KSN_INJ||0)+' bridgeKind='+(window.__ksnBridgeKind||'-');}catch(e){return 'PROBE err '+e;}})()",
+          new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String v){ Log.i(TAG,"PROBE -> "+v); }});
+      }
     }catch(Throwable t){ Log.i(TAG,"processWebView err "+t); }
   }
   public static class KsnBridge{
@@ -418,41 +449,152 @@ public class KsnInject {
      */
     @JavascriptInterface
     public String ksnNativeTap(final float px, final float py){
+      return ksnNativeTapQueued(px, py, 0);
+    }
+
+    /**
+     * 带排队的原生点击。
+     *
+     * 为什么要排队而不是立刻发：
+     *   多选题要连点 A/B/D。如果三次几乎同时发出（哪怕时间戳递增 40ms），
+     *   页面自己的点击节流、或者 WebView 的手势识别会把中间那次当成抖动丢掉
+     *   —— 实测「答案 ABD，只选中了 AB」。
+     *   这里改成**真正的串行**：每次点击排到 1 秒之后，保证每一次都是
+     *   独立、完整、不重叠的手势。
+     *
+     * @param delayMs 相对「上一个排队点击」的额外延迟；0 表示用默认间隔
+     */
+    @JavascriptInterface
+    public String ksnNativeTapQueued(final float px, final float py, final int delayMs){
       try{
         final android.app.Activity act = (curActivity!=null)? curActivity
             : (KsnInject.appCtx instanceof android.app.Activity ? (android.app.Activity)KsnInject.appCtx : null);
         if(act==null) return "ERR:no-activity";
-        act.runOnUiThread(new Runnable(){ public void run(){
-          try{
-            java.util.List<WebView> wvs=new java.util.ArrayList<WebView>();
-            findAll(act.getWindow().getDecorView(), wvs);
-            if(wvs.isEmpty()) return;
-            WebView wv=wvs.get(0);
-            // 页面坐标 → 屏幕坐标
-            int[] loc=new int[2]; wv.getLocationOnScreen(loc);
-            float scrollX=0, scrollY=0;
-            try{ scrollX=wv.getScrollX(); scrollY=wv.getScrollY(); }catch(Throwable t){}
-            // 注意 getLocationOnScreen 已在真实屏幕坐标系，页面坐标不需要再乘 density：
-            // H5 的 clientX 是 CSS 像素，WebView 内部按 devicePixelRatio 换算，
-            // 这里用 WebView 的 scale 还原。
-            float scale=wv.getScale();
-            float sx=loc[0] + px*scale - scrollX*scale;
-            float sy=loc[1] + py*scale - scrollY*scale;
-            long t0=android.os.SystemClock.uptimeMillis();
-            android.view.MotionEvent down=android.view.MotionEvent.obtain(
-                t0,t0,android.view.MotionEvent.ACTION_DOWN, sx, sy, 0);
-            android.view.MotionEvent up=android.view.MotionEvent.obtain(
-                t0,t0+60,android.view.MotionEvent.ACTION_UP, sx, sy, 0);
-            down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-            up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
-            wv.dispatchTouchEvent(down);
-            wv.dispatchTouchEvent(up);
-            down.recycle(); up.recycle();
-            Log.i(TAG,"nativeTap ("+px+","+py+") → ("+sx+","+sy+") scale="+scale);
-          }catch(Throwable t){ Log.i(TAG,"nativeTap err "+t); }
-        }});
+        final int gap = delayMs>0 ? delayMs : TAP_GAP_MS;
+        // 串行队列：下一次点击的时间 = 上一次 + gap
+        synchronized(sTapLock){
+          long now=android.os.SystemClock.uptimeMillis();
+          if(sTapNextAt < now) sTapNextAt = now;
+          sTapNextAt += gap;
+          final long when = sTapNextAt;
+          sTapSeq++;
+          final int seq=sTapSeq;
+          final Handler h=new Handler(android.os.Looper.getMainLooper());
+          h.postDelayed(new Runnable(){ public void run(){
+            doNativeTap(act, px, py, seq);
+          }}, Math.max(0, when-now));
+        }
         return "ok";
       }catch(Throwable t){ return "ERR:"+t; }
+    }
+
+    /**
+     * 延迟点击：JS 只登记一个 token，真正执行时**再向页面要一次坐标**。
+     *
+     * 为什么必须这样：JS 提交那一刻算的 getBoundingClientRect，
+     * 到原生队列真正执行（1 秒后）时可能已经不准 —— 页面重排、
+     * 图片加载完、选项展开都会让位置移动。
+     * 实测「多选题乱选」就是这个：点 A 对、点 C 落到 B 上，偏移正好一个行高。
+     */
+    @JavascriptInterface
+    public String ksnNativeTapDeferred(final String token){
+      try{
+        final android.app.Activity act = (curActivity!=null)? curActivity
+            : (KsnInject.appCtx instanceof android.app.Activity ? (android.app.Activity)KsnInject.appCtx : null);
+        if(act==null) return "ERR:no-activity";
+        synchronized(sTapLock){
+          long now=android.os.SystemClock.uptimeMillis();
+          if(sTapNextAt < now) sTapNextAt = now;
+          sTapNextAt += TAP_GAP_MS;
+          final long when = sTapNextAt;
+          sTapSeq++;
+          final int seq=sTapSeq;
+          final Handler h=new Handler(android.os.Looper.getMainLooper());
+          h.postDelayed(new Runnable(){ public void run(){
+            requestPointThenTap(act, token, seq);
+          }}, Math.max(0, when-now));
+        }
+        return "ok";
+      }catch(Throwable t){ return "ERR:"+t; }
+    }
+
+    /** 到点执行时先问页面「这个 token 现在在屏幕哪」，拿到再注入。 */
+    private static void requestPointThenTap(final android.app.Activity act, final String token, final int seq){
+      try{
+        java.util.List<WebView> wvs=new java.util.ArrayList<WebView>();
+        findAll(act.getWindow().getDecorView(), wvs);
+        if(wvs.isEmpty()){ Log.i(TAG,"deferTap seq="+seq+" 无 WebView"); return; }
+        final WebView wv=wvs.get(0);
+        String js="(function(){try{return (window.__ksnTapPoint&&window.__ksnTapPoint('"+token+"'))||'';}catch(e){return '';}})()";
+        wv.evaluateJavascript(js, new android.webkit.ValueCallback<String>(){
+          public void onReceiveValue(String v){
+            try{
+              // evaluateJavascript 返回的是 JSON 字符串，形如 "{\"x\":1,\"y\":2}"
+              String raw=v==null?"":v.trim();
+              if(raw.startsWith("\"") && raw.endsWith("\"") && raw.length()>2){
+                raw=raw.substring(1, raw.length()-1).replace("\\\"","\"");
+              }
+              if(raw.length()<5 || "null".equals(raw)){
+                Log.i(TAG,"deferTap seq="+seq+" token="+token+" 坐标失效, 放弃");
+                return;
+              }
+              org.json.JSONObject o=new org.json.JSONObject(raw);
+              float x=(float)o.optDouble("x",-1), y=(float)o.optDouble("y",-1);
+              if(x<0||y<0){ Log.i(TAG,"deferTap seq="+seq+" 坐标非法"); return; }
+              Log.i(TAG,"deferTap seq="+seq+" token="+token+" 实时坐标=("+x+","+y+")");
+              doNativeTap(act, x, y, seq);
+              try{ wv.evaluateJavascript("try{window.__ksnTapDone&&window.__ksnTapDone('"+token+"')}catch(e){}", null); }catch(Throwable t2){}
+            }catch(Throwable t){ Log.i(TAG,"deferTap seq="+seq+" err "+t); }
+          }
+        });
+      }catch(Throwable t){ Log.i(TAG,"deferTap err "+t); }
+    }
+
+    private static final Object sTapLock=new Object();
+    private static long sTapNextAt=0;
+    private static int sTapSeq=0;
+    /** 两次点击之间的最小间隔。1 秒足够慢，不会被任何节流吃掉。 */
+    private static final int TAP_GAP_MS = 1000;
+
+    /** 真正把 MotionEvent 注入 WebView。必须在主线程调用。 */
+    private static void doNativeTap(android.app.Activity act, float px, float py, int seq){
+      try{
+        java.util.List<WebView> wvs=new java.util.ArrayList<WebView>();
+        findAll(act.getWindow().getDecorView(), wvs);
+        if(wvs.isEmpty()){ Log.i(TAG,"nativeTap seq="+seq+" 无 WebView"); return; }
+        WebView wv=wvs.get(0);
+        int[] loc=new int[2]; wv.getLocationOnScreen(loc);
+        float scale=wv.getScale();
+
+        // 坐标换算：**只做 缩放 + WebView 屏幕位置，不减 scroll**。
+        //
+        // 为什么不能减 scrollY：
+        //   el.getBoundingClientRect() 返回的已经是「相对 WebView 可视区」的
+        //   CSS 坐标（页面滚动已被浏览器扣掉），把它再减一次 wv.getScrollY()
+        //   会双重扣减。
+        //   实测后果非常明显：
+        //     实时坐标=(180.57, 457.89) → 换算后 (632.00, -5309.89)
+        //   y 变成负数，触摸落到屏幕外 —— 于是「点 A 对了、点 C 落到 B 上」。
+        float sx = loc[0] + px * scale;
+        float sy = loc[1] + py * scale;
+
+        long t0=android.os.SystemClock.uptimeMillis();
+        android.view.MotionEvent down=android.view.MotionEvent.obtain(
+            t0,t0,android.view.MotionEvent.ACTION_DOWN, sx, sy, 0);
+        // 补 ACTION_MOVE：有些 WebView 实现要有 move 才算一次完整手势
+        android.view.MotionEvent move=android.view.MotionEvent.obtain(
+            t0,t0+30,android.view.MotionEvent.ACTION_MOVE, sx, sy, 0);
+        android.view.MotionEvent up=android.view.MotionEvent.obtain(
+            t0,t0+90,android.view.MotionEvent.ACTION_UP, sx, sy, 0);
+        down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        move.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        wv.dispatchTouchEvent(down);
+        wv.dispatchTouchEvent(move);
+        wv.dispatchTouchEvent(up);
+        down.recycle(); move.recycle(); up.recycle();
+        Log.i(TAG,"nativeTap seq="+seq+" ("+px+","+py+") → ("+sx+","+sy+")");
+      }catch(Throwable t){ Log.i(TAG,"nativeTap seq="+seq+" err "+t); }
     }
 
     // 后 退 一 层: 交 卷 完 成 自 动 退 出 作 业 webview → 回 学 习通 列 表/上 一 页
@@ -514,7 +656,16 @@ public class KsnInject {
   private static volatile boolean sPageJsIVisible=false;
   static void ensurePageBridge(final WebView wv){
     final String u=wv.getUrl()==null?"":wv.getUrl();
-    if(!u.contains("chaoxing")) return;
+    // 只对「学习通 + 本地复现页」接桥。
+    //
+    // 原来这里只认 contains("chaoxing")，于是本地仿真页（127.0.0.1 / 局域网 IP）
+    // 整条接桥逻辑被直接跳过 —— 表现就是 PROBE 一直 bridge=undefined，
+    // 而脚本 inj=1 明明在跑，所有 ksnDump / ksnNativeTap 全部调不到。
+    // 一整天「日志为空、诊断静默」的根就在这一行。
+    boolean okHost = u.contains("chaoxing")
+        || u.contains("127.0.0.1") || u.contains("localhost")
+        || u.contains("10.0.2.2") || u.contains("192.168.") || u.contains("10.");
+    if(!okHost) return;
     if(sBridgeOk.contains(wv)) return;          // 桥 已 稳 定 接 上 → 一 点 都 不 碰 (不 转 圈)
     // 数 字 探 测: 桥 可 见 =2, 页 面 已 加 载 =1, 返 回 0-3. 纯 数 字 回 调 不 带 JSON 引 号,
     // 避 开 「JSON.stringify 回 调 值 带 引 号 → new JSONArray 解 析 失 败 → 永 远 判 不 出 桥 不 在 → 不 刷 新 → 答 不 了」 的 坑。

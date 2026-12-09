@@ -19,6 +19,22 @@ SDK = r'G:\Program Files\Android\Sdk'
 BUILD_TOOLS = os.path.join(SDK, 'build-tools', '36.0.0')
 ANDROID_JAR = os.path.join(SDK, 'platforms', 'android-37.0', 'android.jar')
 D8 = os.path.join(SDK, 'cmdline-tools', 'latest', 'bin', 'd8.bat')
+# cmdline-tools 可能没装（这台机器上就消失过一次），退回 build-tools 里的 d8。
+# 两者功能一致，build-tools 只要有就能用。
+if not os.path.exists(D8):
+    _bt = os.path.join(SDK, 'build-tools')
+    _cand = []
+    if os.path.isdir(_bt):
+        for _v in sorted(os.listdir(_bt), reverse=True):
+            _p = os.path.join(_bt, _v, 'd8.bat')
+            if os.path.exists(_p):
+                _cand.append(_p)
+    if _cand:
+        D8 = _cand[0]
+        print('[i] cmdline-tools 缺失，改用 build-tools 的 d8: ' + D8)
+    else:
+        raise SystemExit('找不到 d8.bat（cmdline-tools 与 build-tools 都没有），'
+                         '请在 Android SDK 里装一个 cmdline-tools 或 build-tools')
 ZIPALIGN = os.path.join(BUILD_TOOLS, 'zipalign.exe')
 APKSIGNER = os.path.join(BUILD_TOOLS, 'apksigner.bat')
 
