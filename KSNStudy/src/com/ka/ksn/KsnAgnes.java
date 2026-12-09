@@ -53,6 +53,12 @@ public class KsnAgnes {
     String tikuKeys="";          // 付 费 库 卡 密 池 (逗 号 分 隔, 从 前 往 后 用, 废 一 张 换 下 一 张)
     String tikuEndpoint="search.tikuhai.com";  // 付 费 库 端 点 (只 填 域 名 会 自 动 补 /api/open/v1)
     int tikuTimeout=20;          // 题 库 单 次 请 求 超 时 (秒; 5~30)
+
+    // 日 志 开 关 (KsnLog)。注 意: KsnApp.boot 里 KsnLog.init() 早 于 本 load(),
+    // init 先 以「全 开 + debug 关」的 默 认 值 工 作, 读 到 这 里 的 配 置 后 再 回 写 校 正。
+    boolean logEnabled=true;     // 总 开 关: 关 掉 后 D/I/W/E 不 落 盘 (崩 溃 链 F 始 终 保 留)
+    boolean logDebug=false;      // D 级: 注 入 循 环/心 跳 这 类 高 频 点, 默 认 关, 复 现 问 题 时 才 开
+    boolean logRawDump=false;    // 原 始 页 面 dump (含 题 干): 仅 自 己 排 障 时 开, 默 认 关
   }
 
   public static Cfg load(Context c){
@@ -98,6 +104,12 @@ public class KsnAgnes {
           x.tikuKeys=o.optString("tikuKeys", o.optString("TIKUHAI_KEYS",""));
           x.tikuEndpoint=o.optString("tikuEndpoint",x.tikuEndpoint);
           if(o.has("tikuTimeout")) x.tikuTimeout=o.optInt("tikuTimeout",x.tikuTimeout);
+          // 日志开关。注意 KsnApp.boot 里 KsnLog.init() 早于本函数，init 先以「全开 + debug 关」
+          // 的默认值工作，这里读到配置后再回写校正 —— 顺序不能反：读配置本身可能失败，
+          // 而那一刻正是最需要日志的时候。
+          x.logEnabled=o.optBoolean("logEnabled",true);
+          x.logDebug=o.optBoolean("logDebug",false);
+          x.logRawDump=o.optBoolean("logRawDump",false);
         }
       }catch(Throwable t){ Log.i("KSN-AGNES","cfg err="+t.getMessage()); }
     }

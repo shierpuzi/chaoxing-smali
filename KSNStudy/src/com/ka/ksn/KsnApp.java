@@ -54,12 +54,32 @@ public final class KsnApp {
         sApp = app;
         long t0 = System.currentTimeMillis();
 
+        // ★ 日志内核最先起。放在这里（sBooted 幂等块之后、其他 5 步之前）的理由：
+        //   后面每一步都可能失败，而「哪一步失败、为什么」正是要靠日志回答的问题。
+        //   如果日志在末尾才 init，前面失败的现场就全丢了。
+        //   注意 KsnLog.init() 内部先以「全开 + debug 关」工作，不会去读 KsnConfig ——
+        //   读配置本身可能抛异常，而那一刻更需要日志能工作。配置读完后再 setEnabled/setDebug
+        //   校正（见下面 cfg 那一段），顺序不能反。
+        try { KsnLog.init(app); }
+        catch (Throwable t) { Log.w(TAG, "KsnLog.init: " + t); }
+
         // 早期上下文：KsnBridge 的 mCtx 为 null 时的兜底
         try { KsnInject.appCtx = app.getApplicationContext(); }
         catch (Throwable t) { Log.w(TAG, "appCtx: " + t); }
 
         // 首启播种 assets/ksn-ai.json（已有配置不动）
         try { KsnConfig.seedFromAssets(app); } catch (Throwable t) { Log.w(TAG, "seed: " + t); }
+
+        // 配置已就绪：把 KsnLog 的开关校正成用户真实设置。
+        // init() 时用的是「全开 + debug 关」的安全默认值，这里才可能把它关掉。
+        // 整段包 try/catch：读配置失败时保持默认值（继续记日志），绝不让 boot 因它中断。
+        try {
+            KsnAgnes.Cfg cfg = KsnAgnes.load(app);
+            if (cfg != null) {
+                KsnLog.setEnabled(cfg.logEnabled);
+                KsnLog.setDebug(cfg.logDebug);
+            }
+        } catch (Throwable t) { Log.w(TAG, "KsnLog cfg: " + t); }
 
         // 引导页已按需求移除：直接置位，任何残留路径都不会再弹 KsnOnboard
         try { KsnConfig.markOnboarded(app); } catch (Throwable t) { Log.w(TAG, "markOnboarded: " + t); }
@@ -80,6 +100,11 @@ public final class KsnApp {
         // 这里补上，并且用同一个 sLifecycleRegistered 标志保证幂等
         // （attach() 那条路也调，重复注册不会出问题但也别重复）。
         try { ensureLifecycle(app); } catch (Throwable t) { Log.e(TAG, "boot ensureLifecycle: " + t); }
+
+        // 结构化日志的 boot 收尾行：带耗时，能从日志直接看出启动有没有变慢。
+        // 放在 Log.i("boot done") 之前，让文件里的最后一条就是「启动完成」。
+        try { KsnLog.i("proc", "proc.boot.done", "boot " + (System.currentTimeMillis() - t0) + "ms"); }
+        catch (Throwable t) { /* 日志失败不影响启动 */ }
 
         Log.i(TAG, "boot done in " + (System.currentTimeMillis() - t0) + "ms (smali 版)");
     }

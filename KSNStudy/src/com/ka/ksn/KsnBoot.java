@@ -26,6 +26,9 @@ public class KsnBoot extends com.chaoxing.mobile.AppApplication {
             super.attachBaseContext(base);
         } catch (Throwable t) {
             Log.e(TAG, "super.attachBaseContext: " + t);
+            // 结构化日志旁路：logcat 会被系统环形缓冲冲掉，这里落一份到文件。
+            // 此刻 KsnLog 可能还没 init（boot 在其后），它自己会退化到只打 logcat，不会崩。
+            try { KsnLog.e("proc", "proc.err", t); } catch (Throwable x) {}
         }
         // 记录 Application 级上下文，供早期无 Activity 时使用
         try { if (KsnInject.appCtx == null) KsnInject.appCtx = getApplicationContext(); }
@@ -39,11 +42,13 @@ public class KsnBoot extends com.chaoxing.mobile.AppApplication {
             super.onCreate();          // 官方初始化 + 签名校验，原样保留
         } catch (Throwable t) {
             Log.e(TAG, "super.onCreate: " + Log.getStackTraceString(t));
+            try { KsnLog.e("proc", "proc.err", t); } catch (Throwable x) {}
         }
         try {
             KsnApp.attach(this);       // 起 KSN
         } catch (Throwable t) {
             Log.e(TAG, "KsnApp.attach: " + Log.getStackTraceString(t));
+            try { KsnLog.e("proc", "proc.err", t); } catch (Throwable x) {}
         }
         Log.i(TAG, "onCreate done in " + (System.currentTimeMillis() - t0) + "ms");
     }
