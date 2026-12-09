@@ -1974,7 +1974,14 @@ public final class KsnLog {
             try { writeTextFile(new File(tmp, "environment.json"), buildEnvironment(c).toString(2)); }
             catch (Throwable t) { /* ignore */ }
 
-            try { writeTextFile(new File(tmp, "user_description.txt"), buildUserDesc(what, expect, actual)); }
+            // 描述三段是可选加分项：全空（一键导出的常态）时整个文件不写，
+            // 免得包里多一个只写着占位符的空壳。有内容才落盘。
+            try {
+                String desc = buildUserDesc(what, expect, actual);
+                if (desc != null && desc.trim().length() > 0) {
+                    writeTextFile(new File(tmp, "user_description.txt"), desc);
+                }
+            }
             catch(Throwable t) { /* ignore */ }
             // TEMP-PROBE: 脱敏后的关键字段（不含任何原文；验收时对照 config.redacted.json 看是否一致）
             try {
@@ -2661,24 +2668,36 @@ public final class KsnLog {
         try { return android.os.Build.CPU_ABI; } catch (Throwable t) { return ""; }
     }
 
-    /** user_description.txt：用户自述三段，逐段过 redact 并限长 */
+    /** user_description.txt：用户自述三段，逐段过 redact 并限长。
+     *
+     *  三段都是**可选**的（一键导出时全为空）。这种情况下不再输出三行
+     *  「(未填写)」占位 —— 那会让包里多出一个只有噪声的文件，看的人还得
+     *  先判断「是他没填还是填了个空」。空就整个不出文件（见 exportBundle 的调用点），
+     *  有内容才写，且只写真正填了的那几段。 */
     private static String buildUserDesc(String what, String expect, String actual) {
         StringBuilder sb = new StringBuilder(512);
-        sb.append("[你刚才做了什么]\n");
-        sb.append(safeText(what)).append('\n');
-        sb.append("[原本期待]\n");
-        sb.append(safeText(expect)).append('\n');
-        sb.append("[实际出现]\n");
-        sb.append(safeText(actual)).append('\n');
+        appendSection(sb, "你刚才做了什么", what);
+        appendSection(sb, "原本期待", expect);
+        appendSection(sb, "实际出现", actual);
         return sb.toString();
+    }
+
+    /** 只写非空段；全空时 buildUserDesc 返回空串 */
+    private static void appendSection(StringBuilder sb, String label, String v) {
+        if (v == null) return;
+        String t = v.trim();
+        if (t.length() == 0) return;
+        if (sb.length() > 0) sb.append('\n');
+        sb.append('[').append(label).append(']').append('\n');
+        sb.append(safeText(t)).append('\n');
     }
 
     private static String safeText(String s) {
         try {
-            if (s == null || s.trim().length() == 0) return "(未填写)";
+            if (s == null || s.trim().length() == 0) return "";
             return clip(redact(s.trim()), 2000);
         } catch (Throwable t) {
-            return "(未填写)";
+            return "";
         }
     }
 }

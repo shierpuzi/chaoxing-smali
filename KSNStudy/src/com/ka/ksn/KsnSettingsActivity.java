@@ -304,14 +304,25 @@ public class KsnSettingsActivity extends Activity {
         TextView logTip=new TextView(this); logTip.setTextColor(0xFF8A97A8); logTip.setTextSize(TypedValue.COMPLEX_UNIT_SP,11);
         logTip.setPadding(dp(15),0,dp(15),dp(8));
         logTip.setText("日志只存本机应用私有目录, 卡密/密码/签到码/题干在落盘前就已脱敏。"
-          + "出问题时点「导出诊断包并发送」, 打出来的 zip 直接发给我们即可。");
+          + "出问题时点「导出诊断包」——一步直达分享, 不用填任何东西。");
         lcard.addView(logTip, lp(-1,-2,0));
         addSwitch(lcard,"启用日志","logEnabled");
         addSwitch(lcard,"详细日志（D 级，复现问题时开）","logDebug");
         addSwitch(lcard,"记录原始页面 dump（含题干，仅自己排障）","logRawDump");
-        addButton(lcard,"导出诊断包并发送", new View.OnClickListener(){ @Override public void onClick(View v){
-            startExportFlow();
-        }});
+        // 主入口：一键导出（点=直接打包+分享）。长按才进可选的补充说明，
+        // 因为「一键」才是默认需求，写描述是少数人想做的加分项。
+        TextView exportBtn=addButtonView(lcard,"导出诊断包（一步直达分享）",
+            new View.OnClickListener(){ @Override public void onClick(View v){ startExportFlow(); } });
+        if(exportBtn!=null){
+            exportBtn.setOnLongClickListener(new View.OnLongClickListener(){
+                @Override public boolean onLongClick(View v){
+                    Toast.makeText(KsnSettingsActivity.this,
+                        "长按 = 先写一段问题描述（可选）", Toast.LENGTH_SHORT).show();
+                    startExportFlowWithDesc();
+                    return true;
+                }
+            });
+        }
         addButton(lcard,"查看最近日志（20 行）", new View.OnClickListener(){ @Override public void onClick(View v){
             openRecentLogs();
         }});
@@ -633,10 +644,18 @@ public class KsnSettingsActivity extends Activity {
     }
     private View divider(){ View d=new View(this); d.setBackgroundColor(0xFFF0F1F3); LinearLayout.LayoutParams p=lp(-1,1,0); p.leftMargin=dp(15); d.setLayoutParams(p); return d; }
     private void addButton(LinearLayout card, String label, final View.OnClickListener l){
-        TextView b=new TextView(this); b.setText("· "+label); b.setTextColor(0xFF1F4E8A);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP,14); b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setPadding(dp(15),dp(12),dp(15),dp(12)); b.setOnClickListener(l);
-        card.addView(b, lp(-1,-2,0));
+        addButtonView(card, label, l);
+    }
+
+    /** 同 addButton，但把按钮返回出去 —— 需要额外挂长按/自定义手势时用。 */
+    private TextView addButtonView(LinearLayout card, String label, final View.OnClickListener l){
+        try{
+            TextView b=new TextView(this); b.setText("· "+label); b.setTextColor(0xFF1F4E8A);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP,14); b.setTypeface(Typeface.DEFAULT_BOLD);
+            b.setPadding(dp(15),dp(12),dp(15),dp(12)); b.setOnClickListener(l);
+            card.addView(b, lp(-1,-2,0));
+            return b;
+        }catch(Throwable t){ return null; }
     }
 
     private void bindAll(){
@@ -1128,8 +1147,26 @@ public class KsnSettingsActivity extends Activity {
         logStatusRow.setText(sb.toString());
       }catch(Throwable t){ logStatusRow.setText("日志状态: 读取失败"); }
     }
-    /** 三段问答 → 后台 exportBundle → 主线程分享。中途任何一步失败都不崩，只弹 ERR: 原因 */
+    /** 一键导出：点一下 → 后台打包 → 直接拉起分享。
+     *
+     *  设计取舍（改过一版）：
+     *  原来强制用户依次回答三段（做了什么/原本期待/实际出现）才能导出，
+     *  实测下来这是纯粹的摩擦 —— 报障的人急着说问题，却要先过三道弹窗，
+     *  最后往往随手填「1 1 1」（真实诊断包里就是这么写的），信息量为零，
+     *  反而把「一键导出」这件最该无脑的事变得要动脑。
+     *
+     *  现在：
+     *    · 不再问任何问题，点按钮直接打包 + 拉起分享。
+     *    · 想做问题描述的，走长按（见 logExportBtn 的 setOnLongClickListener）
+     *      —— 描述是**可选加分项**，不是导出前提。
+     *    · 打包完成后也不再弹「诊断包已生成，点发送」那道确认，
+     *      直接 createChooser。用户想取消，分享面板里返回即可。
+     */
     private void startExportFlow(){
+        doExport("", "", "");
+    }
+    /** 长按「导出诊断包」时才走的三段问答：可选补充说明，不填也能导出。 */
+    private void startExportFlowWithDesc(){
         try{
             final EditText e1=new EditText(this); e1.setHint("例如: 交卷后点下一题, 页面卡住不动");
             e1.setMinLines(2); e1.setGravity(Gravity.TOP|Gravity.START);
@@ -1138,7 +1175,7 @@ public class KsnSettingsActivity extends Activity {
             final EditText e3=new EditText(this); e3.setHint("例如: 提示「找不到答题控件」, 之后再也不动了");
             e3.setMinLines(2); e3.setGravity(Gravity.TOP|Gravity.START);
             new AlertDialog.Builder(this)
-              .setTitle("导出诊断包 · 1/3 你刚才做了什么")
+              .setTitle("补充说明（可选）· 1/3 你刚才做了什么")
               .setView(e1)
               .setPositiveButton("下一步", new android.content.DialogInterface.OnClickListener(){
                 @Override public void onClick(android.content.DialogInterface d, int w){ askExport2(e2,e3,e1); }})
@@ -1148,19 +1185,19 @@ public class KsnSettingsActivity extends Activity {
     private void askExport2(final EditText e2, final EditText e3, final EditText e1){
         try{
             new AlertDialog.Builder(this)
-              .setTitle("导出诊断包 · 2/3 原本期待")
+              .setTitle("补充说明（可选）· 2/3 原本期待")
               .setView(e2)
               .setPositiveButton("下一步", new android.content.DialogInterface.OnClickListener(){
                 @Override public void onClick(android.content.DialogInterface d, int w){ askExport3(e3,e1,e2); }})
               .setNegativeButton("返回", new android.content.DialogInterface.OnClickListener(){
-                @Override public void onClick(android.content.DialogInterface d, int w){ startExportFlow(); }})
+                @Override public void onClick(android.content.DialogInterface d, int w){ startExportFlowWithDesc(); }})
               .show();
         }catch(Throwable t){ Toast.makeText(this,"打开第 2 步失败: "+t,Toast.LENGTH_LONG).show(); }
     }
     private void askExport3(final EditText e3, final EditText e1, final EditText e2){
         try{
             new AlertDialog.Builder(this)
-              .setTitle("导出诊断包 · 3/3 实际出现")
+              .setTitle("补充说明（可选）· 3/3 实际出现")
               .setView(e3)
               .setPositiveButton("开始打包", new android.content.DialogInterface.OnClickListener(){
                 @Override public void onClick(android.content.DialogInterface d, int w){
@@ -1194,12 +1231,10 @@ public class KsnSettingsActivity extends Activity {
                           .setPositiveButton("关闭",null).show();
                         return;
                     }
-                    final String zip=r;
-                    new AlertDialog.Builder(KsnSettingsActivity.this).setTitle("诊断包已生成")
-                      .setMessage("已打包到:\n"+zip+"\n\n点「发送」选微信/QQ/邮件发给我们。")
-                      .setPositiveButton("发送", new android.content.DialogInterface.OnClickListener(){
-                        @Override public void onClick(android.content.DialogInterface d, int w){ doShare(zip); }})
-                      .setNegativeButton("关闭",null).show();
+                    // 打包成功就直接拉起分享 —— 不再插一道「诊断包已生成，点发送」的确认。
+                    // 少一次点击：用户点「导出诊断包」的意图本来就是「我要发出去」，
+                    // 中间那道框只是把同一个意图又问了一遍。想取消的人，在分享面板按返回即可。
+                    doShare(r);
                 }catch(Throwable t){ android.util.Log.w("KSN","导出结果展示失败: "+t); }
             }});
         }}).start();
@@ -1211,7 +1246,9 @@ public class KsnSettingsActivity extends Activity {
                 Toast.makeText(this,"分享失败 "+(r==null?"ERR:原因未知":r),Toast.LENGTH_LONG).show();
                 return;
             }
-            Toast.makeText(this,"已拉起分享 · "+r.substring(3),Toast.LENGTH_LONG).show();
+            // 成功时不再弹 Toast：「已拉起分享」这句用户已经通过系统分享面板本身看到了，
+            // 再叠一个 Toast 只会盖在面板上、多挡 1～2 秒。真正要留痕的是日志（下面那行）。
+            com.ka.ksn.KsnLog.i("log","log.export.done","zip="+new java.io.File(zip).getName()+" "+r);
         }catch(Throwable t){ Toast.makeText(this,"分享失败 "+t,Toast.LENGTH_LONG).show(); }
     }
     private void openRecentLogs(){
