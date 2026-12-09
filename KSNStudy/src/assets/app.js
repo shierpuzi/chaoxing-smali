@@ -2055,6 +2055,72 @@
         else { handle(r); return; }                              // JSI 同 步 (120)
       }catch(e){ setMsg("native error:"+e); ksnGate("model_err",{src:"native"}); }
     }
+    // 带图题：**优先走原生视觉通路**（BRIDGE.ksnAnswerImage），不要一上来就用 JS fetch。
+    //
+    // BUGFIX（真机实测 2026-12-09）：原来带图题的判断是
+    //   `if(!_hasImg && BRIDGE)` → 有图就跳过原生，loadCfg 里直接 fetch。
+    // 而那个 fetch 是**页面上下文发起的跨域请求**：页面在 mooc1-api.chaoxing.com，
+    // API 在 api.deepseek.com，被 CORS 拦掉是必然的（实测 .catch 立刻进，
+    // 日志里只有 `web.gate model_err src=fetch`，ms≈1000，且 model.call 全程 0 次
+    // —— 说明原生一次都没被调用过）。结果就是：**只要题目带图，整份作业一道都不答**。
+    //
+    // 原生侧本来就有完整视觉能力（KsnAgnes.answerImage → askWithImage，
+    // 走 OkHttp/HttpURLConnection，不受页面 CORS 约束），桥上也早就暴露了
+    // ksnAnswerImage（app.js:46 有 shim，但**从来没被调用过**）。
+    // 这里把它接上：有图时先问原生，原生拿不到答案再退回 fetch。
+    var visionNativeTried=false;
+    if(_hasImg && BRIDGE && typeof BRIDGE.ksnAnswerImage==="function"){
+      try{
+        // 原生只需要一张代表图 + 文本；多图时取第一个非空的（askWithImage 单图）。
+        // 截图兜底仍由原生侧负责（KsnInject.shotB64），这里不重复截图。
+        //
+        // **必须剥掉 data URL 前缀**：imgDataURLs 产出的是完整 data URL
+        // （`data:image/jpeg;base64,/9j/...`，见 imgDataURLs:537/541），
+        // 而 askWithImage 自己会拼 `"data:image/png;base64,"+b64`（KsnAgnes:613/619）。
+        // 直接把整串传过去会变成
+        //   data:image/png;base64,data:image/jpeg;base64,/9j/...
+        // 服务端必然拒掉。这里只取逗号之后的纯 base64。
+        var oneImg="";
+        for(var _qi=0;_qi<lastQuestions.length && !oneImg;_qi++){
+          var _im=lastQuestions[_qi].images||[];
+          for(var _ij=0;_ij<_im.length;_ij++){
+            if(_im[_ij]){
+              var _s=(""+_im[_ij]);
+              // 远程 URL（跨域图 canvas 污染 → imgDataURLs:543 退回了原 src）
+              // 不能当 base64 用：原生会拼成 data:image/png;base64,https://... 直接废掉。
+              // 这种跳过，让原生走截图兜底（它自己会截整页）。
+              if(/^https?:/i.test(_s)) continue;
+              var _c=_s.indexOf(",");
+              var _b=(_s.indexOf("base64")>=0 && _c>0)? _s.slice(_c+1) : _s;
+              if(_b && _b.length>64) oneImg=_b;
+              break;
+            }
+          }
+        }
+        visionNativeTried=true;
+        var vr=BRIDGE.ksnAnswerImage(ksnContextPrefix()+batchText(lastQuestions), oneImg);
+        var vhandle=function(res){
+          try{ ksnShowAnswers(_ovExtract(res), "原生视觉返回", res); }catch(_){}
+          var msg=fillAnswers(res);
+          try{ ksnShowAnswers(_ovExtract(res), msg, res); }catch(_){}
+          ksnRememberQA(res);
+          dumpToBackend("answers", {questions:batchText(lastQuestions), answerResult:msg, raw:res});
+          setMsg(msg+" (native vision ✓)");
+          if(ksnLastAnswerValid){
+            window.__ksnAnsPage=curPageNum();
+            finished();
+            ksnChainNext();
+          }else{
+            // 原生视觉也没答出（未配视觉模型 / 图读不出 / 模型回错）：
+            // 交给下面 loadCfg 的 fetch 兜底再试一次，**不再**在这里 finished()，
+            // 否则会把后面的兜底路径一起掐死。
+            setMsg("原生视觉未答出, 转 fetch 兜底");
+          }
+        };
+        if(vr && typeof vr.then==="function"){ vr.then(vhandle); }
+        else { vhandle(vr); return; }
+      }catch(e){ setMsg("native vision error:"+e); ksnGate("model_err",{src:"native_img"}); }
+    }
     loadCfg(function(cfg){
       var hasImg=lastQuestions.some(function(q){return q.images&&q.images.length;});
       // 图/公 式 题 (选 项 是 图 片, 文 本 读 不 出): 必 须 走 视 觉. 视 觉 模 型 优 先 visionModel, 「支 持 视 觉」 开 则 主 模 型 兼 容;
@@ -2068,6 +2134,12 @@
         finished(); return;
       }
       var hasImgNow=hasImg;
+      // 原生视觉刚刚已经答出并 finished() 了，这里不该再发一次 fetch：
+      // finished() 已经把 answering 置回 false、本轮也记过账，
+      // 再发一次只会多耗一次 API 额度、并在同一页重复点选。
+      // （原生没答出的情况不会置 __ksnAnsPage，所以这里用它判断「已答完」最容易。）
+      if(hasImgNow && visionNativeTried && ksnLastAnswerValid
+         && window.__ksnAnsPage===curPageNum()){ return; }
       function startFetch(fUserMsg, fUseModel, fCfg){
         try{ _round.model=(fUseModel?"model":""); }catch(_){}
         var msgs=[{role:"system",content:fCfg.systemPrompt||DEFAULTCFG.systemPrompt},{role:"user",content:fUserMsg}];
