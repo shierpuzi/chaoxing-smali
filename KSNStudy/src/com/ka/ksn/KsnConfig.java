@@ -54,11 +54,33 @@ public class KsnConfig {
         }catch(Throwable t){ Log.w("KSN","markOnboarded err "+t); }
     }
 
-    /** 自动答题引擎 dump 尾部 (ksn_dump.jsonl 最后 n 行) */
+    /** 自动答题引擎 dump 尾部 (ksn_dump.jsonl 最后 n 行)。
+     *
+     *  ksnDump 自 2026-12 起因隐私（含题干/模型原文）改为「默认关」，只在
+     *  Cfg.logRawDump 打开时才写。所以这里改成**两路回落**：
+     *    1) 若 ksn_dump.jsonl 还在（老用户的历史文件，或刚打开了 logRawDump）→ 用它；
+     *    2) 否则回落到 KsnLog 的结构化日志尾部 —— 这样面板不会因为 dump 关了
+     *       就恒显示「暂无运行日志」，用户仍然看得到最近发生了什么。
+     *  顺序不能反：dump 内容更细（含页面结构），有就优先给。 */
     public static String dumpTail(Context c, int n){
         try{
             File x=new File(c.getFilesDir(), "ksn_dump.jsonl");
-            if(!x.exists()) return "";
+            if(x.exists() && x.length()>0){
+                String s=tailOf(x, n);
+                if(s.length()>0) return s;
+            }
+        }catch(Throwable t){}
+        // 回落：结构化日志的内存环（不读盘，最快且一定有内容）
+        try{
+            String s=KsnLog.recent(n);
+            if(s!=null && s.length()>0) return s;
+        }catch(Throwable t){}
+        return "";
+    }
+
+    /** 读任意文本文件的最后 n 行 */
+    private static String tailOf(File x, int n){
+        try{
             BufferedReader r=new BufferedReader(new InputStreamReader(new FileInputStream(x),"UTF-8"));
             java.util.LinkedList<String> lines=new java.util.LinkedList<String>();
             String l;

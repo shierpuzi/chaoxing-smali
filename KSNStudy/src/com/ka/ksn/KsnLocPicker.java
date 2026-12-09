@@ -125,8 +125,18 @@ public class KsnLocPicker extends Activity {
 
     private double[] center(){
         String s=KsnSign.loadLocation(this);
-        if(s!=null && s.contains(",")){ String[] p=s.split(","); try{ double[] c=new double[]{Double.parseDouble(p[0].trim()), Double.parseDouble(p[1].trim())}; android.util.Log.i("KSN-LOCP","center: saved='"+s+"' → "+c[0]+","+c[1]); return c; }catch(Throwable t){} }
-        android.util.Log.i("KSN-LOCP","center: 无锁定坐标 (saved='"+s+"') → 兜底默认中心");
+        if(s!=null && s.contains(",")){
+            // §5.4 泄漏修复：这里原来打完整 "lat,lng,地址"。
+            // 坐标 + 地址 = 可定位到具体个人，属于本次必须清掉的一类。
+            // 保留「有没有锁定坐标」这个诊断信息，值一律不回显。
+            String[] p=s.split(",");
+            try{
+                double[] c=new double[]{Double.parseDouble(p[0].trim()), Double.parseDouble(p[1].trim())};
+                android.util.Log.i("KSN-LOCP","center: 使用已锁定坐标 (值不落日志)");
+                return c;
+            }catch(Throwable t){}
+        }
+        android.util.Log.i("KSN-LOCP","center: 无锁定坐标 → 兜底默认中心");
         return new double[]{39.9042, 116.4074};
     }
     private String PAGE="<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>"

@@ -133,20 +133,198 @@ public class KsnAgnes {
   }
   static boolean isResponses(Cfg x){ return x.mode!=null&&x.mode.equals("responses"); }
 
+  // ================= 结构化埋点（model.* / net.req / tiku.reject / web.gate）=================
+  //
+  // 每个 helper 都自带 try/catch(Throwable)：答题主链路上的日志绝不能把答题带崩。
+  // data 里**永不出现**题干、选项、答案原文、响应体、key —— 只留长度/计数/短码/题型。
+
+  /** 从 URL 里取 host（不记 query：model 端点 query 里常有 key/apikey） */
+  static String hostOf(String url){
+    try{
+      if(url==null||url.length()==0) return "";
+      java.net.URL u=new java.net.URL(url);
+      String h=u.getHost();
+      String p=u.getPath();
+      return (h==null?"":h)+((p==null||p.length()==0)?"":"/"+ (p.startsWith("/")?p.substring(1):p));
+    }catch(Throwable t){ return ""; }
+  }
+
+  /** model.call：一次模型调用的结果。msg_len 是**请求文本长度**，不含内容。 */
+  private static void logModelCall(String op, String mode, String model, int msgLen, long ms, String code){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("op", op==null?"":op);
+      d.put("mode", mode==null?"":mode);
+      d.put("model", model==null?"":model);
+      d.put("msg_len", msgLen);
+      d.put("ms", ms);
+      d.put("code", code==null?"":code);
+      KsnLog.mod("model","model.call",op,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /** model.retry：因 response_format 被端点拒而退成不带它的请求。 */
+  private static void logModelRetry(String op, int n, String why){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("n", n);
+      d.put("why", why==null?"":why);
+      KsnLog.mod("model","model.retry",op,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /**
+   * model.parse_fail ★ —— 本次改造最值钱的一条。
+   *
+   * 原来 extract() 的 org.json 解析失败被空 catch 吞掉、parseResponses() 同理，
+   * 于是「模型明明答了、我们却解析不出来」这种故障在日志里**一个字都没有**，
+   * 只能靠猜。
+   *
+   * <p>★ 为什么不记 head（曾经按文档 §3.2 记过前 120 字，那是错的）：
+   * {@code KsnLog.redact()} 是**模式匹配**（sk-/32 位 hex/邮箱/手机号/长数字/路径/base64），
+   * 它不认识「这是什么内容」。而模型响应前 120 字典型长这样：
+   * <pre>{"answers":[{"qid":"q0","value":"B"},{"qid":"q1","value":"ACD"}...</pre>
+   * 一条规则都匹配不上 → 答案原文原样落盘。这正是本次改造的红线。
+   * 改记「形态位」，足够判断故障类型，且不落任何正文。
+   */
+  private static void logParseFail(String op, String where, String resp, Throwable err){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("op", op==null?"":op);
+      d.put("where", where==null?"":where);
+      d.put("len", resp==null?-1:resp.length());
+      // ★ 为什么这里**不记 head**（文档 §3.2 写「head 截 120，走 redact」，那是错的）：
+      //   KsnLog.redact() 是**模式匹配**（sk-/32 位 hex/邮箱/手机号/长数字/路径/base64），
+      //   它不认识「这是什么内容」。而模型响应前 120 字典型长这样：
+      //     {"answers":[{"qid":"q0","value":"B"},{"qid":"q1","value":"ACD"}...
+      //   一条规则都匹配不上 → 答案原文原样落盘。这正是本次改造的红线。
+      //   改记「形态位」：足够判断是 JSON/SSE/HTML、是不是空 answers，
+      //   而这恰好就是修 parse_fail 需要的全部信息，一个字的正文都不需要。
+      d.put("is_json", looksJson(resp));
+      d.put("is_html", looksHtml(resp));
+      d.put("has_answers", resp!=null && resp.indexOf("\"answers\"")>=0);
+      if(err!=null) d.put("err", err.getClass().getSimpleName());
+      KsnLog.mod("model","model.parse_fail",op,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /** 只看首字符，不读内容：模型正常应答是 JSON 对象/数组 */
+  private static boolean looksJson(String s){
+    try{
+      if(s==null) return false;
+      String t=s.trim();
+      if(t.length()==0) return false;
+      char c=t.charAt(0);
+      return c=='{' || c=='[';
+    }catch(Throwable t){ return false; }
+  }
+
+  /** 端点被风控/代理拦时会回 HTML 登录页，这是另一类故障，值得单独区分 */
+  private static boolean looksHtml(String s){
+    try{
+      if(s==null) return false;
+      String t=s.trim();
+      return t.length()>0 && t.charAt(0)=='<';
+    }catch(Throwable t){ return false; }
+  }
+
+  /**
+   * net.req：规格是 **D 级（默认关）**。
+   *
+   * <p>为什么不能直接 `KsnLog.mod("net","net.req",...)`：`KsnLog.mod()` 内部恒用 I 级
+   * （`KsnLog.java` 的 `log("I", ...)`），I 级永远开，于是每次模型 HTTP 请求都会写一行 ——
+   * 与「D 级默认关」正好相反。而 `KsnLog` 是别的任务的文件，这里不越界去加 API，
+   * 改成自己按 cfg.logDebug 判一次：开关值在每轮答题入口读一次缓存（见 sNetLogOn），
+   * 本方法只读一个 volatile 布尔，零额外 IO。
+   */
+  private static void logNetReq(String op, String method, String url, int code, long ms){
+    try{
+      if(!sNetLogOn) return;                     // D 级默认关
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("method", method==null?"":method);
+      d.put("url", url==null?"":url);            // 过 KsnLog.urlHostPath → host+path
+      d.put("code", code);
+      d.put("ms", ms);
+      KsnLog.mod("net","net.req",op,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /** net.req 的 D 级开关镜像。由 {@link #answer(Context,String)} 在每轮入口按 cfg.logDebug 刷新。 */
+  private static volatile boolean sNetLogOn = false;
+
+  /**
+   * web.gate 的**原生侧**落点（reason=tiku_miss / model_err）。
+   *
+   * 这两个原因只有原生知道（题库全 miss 之后才轮到模型；模型调用失败在原生 catch 里）。
+   * JS 侧只知道「没拿到可填的答案」，认不出是题库没命中还是模型挂了。
+   * 同一个 reason 用 answeredKey 去重（一次答题流程只记一次），避免一轮 1.5s 循环里刷屏。
+   */
+  static void gate(String op, String reason, String detail){
+    try{
+      String key=(op==null?"-":op)+"|"+reason;
+      synchronized(GATE_SEEN){
+        if(GATE_SEEN.contains(key)) return;
+        GATE_SEEN.add(key);
+        if(GATE_SEEN.size()>64) GATE_SEEN.clear();
+      }
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("op", op==null?"":op);
+      d.put("reason", reason==null?"":reason);
+      if(detail!=null) d.put("detail", detail);
+      KsnLog.mod("web","web.gate",op,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+  private static final java.util.Set<String> GATE_SEEN=
+      java.util.Collections.synchronizedSet(new java.util.LinkedHashSet<String>());
+
   /** 内置 answer (无 Context): 走 默认 配置 */
   public static String answer(String questionsText){ return answer(null, questionsText); }
 
   /** 纯 文 本 答 题: 题 库 优 先 (免 费 库 → 付 费 卡 密 池), 全 miss 时 纯 模 型 (与 无 题 库 时 完 全 一 致) */
   public static String answer(Context ctx, String questionsText){
-    Cfg x=load(ctx);
-    if(x.tikuFirst && questionsText!=null && questionsText.length()>0){
-      try{
-        String t=tikuAnswer(ctx, x, questionsText);
-        if(t!=null) return t;   // 题 库 全 覆 盖 (全 命 中) 或 部 分 命 中 已 与 模 型 合 并
-      }catch(Throwable t){ Log.i("KSN-AGNES","tiku err="+t); }   // 题 库 挂 了 绝 不 影 响 答 题
+    // 操作号贯穿「题库 → 模型」整条链: 同一轮的 tiku.* / model.* / web.gate 都能 grep 到同一个 OP-xxxx。
+    // 用 ThreadLocal 而不是改签名: 这条链上的方法（tikuAnswer/ask/postRaw/extract）被设置页探测、
+    // 视觉答题等多处复用，加参数会牵动一大片无关代码。答题是同步调用，ThreadLocal 语义正好。
+    String op=KsnLog.newOp("work");
+    OP.set(op);
+    try{
+      Cfg x=load(ctx);
+      // net.req 的 D 级开关：每轮读一次即可（不按每次 HTTP 请求去读配置）
+      try{ sNetLogOn = x!=null && x.logDebug; }catch(Throwable t){ sNetLogOn = false; }
+      if(x.tikuFirst && questionsText!=null && questionsText.length()>0){
+        try{
+          String t=tikuAnswer(ctx, x, questionsText);
+          if(t!=null) return t;   // 题 库 全 覆 盖 (全 命 中) 或 部 分 命 中 已 与 模 型 合 并
+        }catch(Throwable t){
+          Log.i("KSN-AGNES","tiku err="+t);   // 题 库 挂 了 绝 不 影 响 答 题
+          try{ org.json.JSONObject d=new org.json.JSONObject(); d.put("op", op); d.put("why","tiku_err");
+            KsnLog.mod("tiku","tiku.reject",op,null,d); }catch(Throwable z){}
+        }
+      }
+      // 走到这里说明题库没交出答案（全 miss / 题库关 / 非批格式）→ 交模型。
+      // 注意：**不在这里记 gate**。web.gate 的语义是「本轮没答」，
+      // 题库没命中但模型答上来，这一轮是成功的，记 gate 会把日志变成噪音。
+      String r=ask(ctx, questionsText, null);
+      if(r==null || r.length()==0 || r.startsWith("ERR:") || r.indexOf("\"answers\":[]")>=0){
+        // 这一轮确实没答出来。两条事实都记下来，并列解释「为什么没答」：
+        //   tiku_miss = 题库这条路也没给答案（只是没给，不一定是错）
+        //   model_err = 模型这条路失败/空答 —— 这才是直接原因
+        if(x.tikuFirst && questionsText!=null && questionsText.length()>0){
+          gate(op, "tiku_miss", "no_hit_then_model_fail");
+        }
+        gate(op, "model_err", r==null?"null":("len="+r.length()));
+      }
+      return r;
+    }finally{
+      try{ KsnLog.endOp(op, true, null); }catch(Throwable t){}
+      OP.remove();
     }
-    return ask(ctx, questionsText, null);
   }
+
+  /** 当前操作号（每轮答题一个）。null = 不在答题链上（设置页探测等），埋点照记但不挂 op。 */
+  private static final ThreadLocal<String> OP = new ThreadLocal<String>();
+  static String op(){ try{ return OP.get(); }catch(Throwable t){ return null; } }
+
 
   /** 题 库 编 排: 全 命 中 → 只 用 题 库 (省 模 型); 部 分 命 中 → 剩 余 题 交 模 型, 合 并 后 返 回;
    *  0 命 中 / 题 库 关 / 不 是 批 格 式 → null (调 用 方 回 落 纯 模 型, 行 为 不 变)。 */
@@ -162,6 +340,7 @@ public class KsnAgnes {
     int[] idxs=new int[blocks.length];
     boolean contiguous=true;
     int hits=0;
+    String op=op();   // 本轮答题的操作号（answer() 设的）；null 时埋点照记，只是不挂 op
     // 免 费 库 串 行 (服务端限 1 并发) 且 有 1.2s 最 小 间 隔: 整 批 都 连 不 上 时 每 题 白 等 会 拖 慢 答 题,
     // 所 以 只 给 第 一 题 一 次 探 路 机 会, 连 不 上 则 本 批 剩 下 的 题 直 接 走 付 费库/模 型。
     boolean freeOk=true;
@@ -182,6 +361,13 @@ public class KsnAgnes {
       //  随后 app.js 的兜底又把每题点成 A，整份作业全 A）。这类值丢弃，交模型重答。
       if(!tikuValueFitsType(type, h.value)){
         Log.i("KSN-AGNES","题库答案与题型不符, 丢弃转模型: type="+type+" value="+h.value);
+        // tiku.reject {why:"type_mismatch"}：只记题型，**不记 value**（那是答案原文）
+        try{
+          org.json.JSONObject d=new org.json.JSONObject();
+          d.put("why","type_mismatch");
+          d.put("type", type==null?"":type);
+          KsnLog.mod("tiku","tiku.reject",op,null,d);
+        }catch(Throwable z){}
         continue;
       }
       hits++;
@@ -354,8 +540,12 @@ public class KsnAgnes {
     String model=modelOverride!=null?modelOverride:x.model;
     String reason=effReasoning(x);
     String url=fullApi(x);
+    // §5.4 泄漏修复：原来这里打 url 前 50 字。用户常把 key 拼在 query 上
+    // （?key=sk-xxx），前 50 字足够把一个可用的 key 带进 logcat。改成只留 host+path。
     Log.i("KSN-AGNES","ask apiLen="+(x.api==null?-1:x.api.length())+" keyLen="+(x.key==null?-1:x.key.length())+" model="+(model==null?"":model)+
-      " url="+(url.length()>0?(url.substring(0,Math.min(50,url.length()))):"<EMPTY>")+" ctx="+(ctx==null?"null":ctx.getClass().getSimpleName()));
+      " url="+(url.length()>0?hostOf(url):"<EMPTY>")+" ctx="+(ctx==null?"null":ctx.getClass().getSimpleName()));
+    String op=op();
+    long t0=System.currentTimeMillis();
     // 再压一句到 user 消息末尾。
     // 只靠 system prompt 约束不住：实测模型会回整段解释性英文
     // （"We need answer Chinese multi. Need know ROS? ..."），
@@ -380,13 +570,19 @@ public class KsnAgnes {
     // 失败就退成不带它的请求，绝不因为一个可选参数把整题丢掉。
     if(!isResponses(x) && needRetryWithoutFormat(r)){
       Log.i("KSN-AGNES","response_format 被拒, 去掉重试");
+      logModelRetry(op, 1, "response_format");
       String body2="{\"model\":\""+esc(model)+"\",\"temperature\":"+x.temperature
         +",\"max_tokens\":"+x.maxTokens+",\"reasoning_effort\":\""+esc(reason)+"\""
         +",\"messages\":[{\"role\":\"system\",\"content\":"+json(SYS)+"}"
         +",{\"role\":\"user\",\"content\":"+json(userText)+"}]}";
       r=doPost(url, x.key, body2, 60000);
     }
-    return isResponses(x)? parseResponses(r) : extract(r);
+    String out=isResponses(x)? parseResponses(r) : extract(r);
+    // model.call：msg_len 是**请求正文长度**（不是题干、不是内容本身）；code 是「有没有拿到可用答案」
+    logModelCall(op, isResponses(x)?"responses":"chat", model,
+        text==null?0:text.length(), System.currentTimeMillis()-t0,
+        (out==null||out.length()==0)?"empty":"ok");
+    return out;
   }
 
   /** 判断是不是「因为 response_format 被拒」而失败。
@@ -434,6 +630,7 @@ public class KsnAgnes {
   }
   private static String postRaw(String api, String key, String body, int connTO, int readTO){
     HttpURLConnection c=null;
+    long t0=System.currentTimeMillis();
     try{
       c=(HttpURLConnection)new URL(api).openConnection();
       c.setRequestMethod("POST"); c.setConnectTimeout(connTO); c.setReadTimeout(readTO);
@@ -442,8 +639,13 @@ public class KsnAgnes {
       int code=c.getResponseCode();
       InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
       String resp=readAll(is); Log.i("KSN-AGNES","code="+code+" len="+(resp==null?-1:resp.length()));
+      logNetReq(op(), "POST", api, code, System.currentTimeMillis()-t0);
       return resp==null?"":resp;
-    }catch(Exception e){ Log.i("KSN-AGNES","err="+e.getMessage()); return "{\"error\":\""+e.getMessage()+"\"}"; }
+    }catch(Exception e){
+      Log.i("KSN-AGNES","err="+e.getMessage());
+      logNetReq(op(), "POST", api, -1, System.currentTimeMillis()-t0);
+      return "{\"error\":\""+e.getMessage()+"\"}";
+    }
     finally{ if(c!=null)c.disconnect(); }
   }
   /** 解 析 AI Responses (output_text / output[].content[].text). */
@@ -492,7 +694,13 @@ public class KsnAgnes {
         // 没有正式答案才退回思考内容 —— 至少比返回整段原始 JSON 有用
         if(reasoning.length()>0) return reasoning.toString();
       }
-    }catch(Throwable t){}
+      // 走到这里：合法 JSON，但一个可用文本都没抠出来。这也算解析失败 ——
+      // 原来这段是**静默**下来的，模型答了却解析不出时日志里一个字都没有。
+      logParseFail(op(), "responses_empty", resp, null);
+    }catch(Throwable t){
+      // ★ 原来这里是空 catch(Throwable t){}，模型答了但解析失败时完全无声。
+      logParseFail(op(), "responses_json", resp, t);
+    }
     return resp;
   }
 
@@ -708,7 +916,11 @@ public class KsnAgnes {
       // 有些端点直接给 content
       String direct=o.optString("content","");
       if(direct!=null && direct.length()>0) return direct;
-    }catch(Throwable t){ /* 不是标准 JSON，走下面的兜底 */ }
+    }catch(Throwable t){
+      // ★ 原来这里是空 catch，响应不是标准 JSON 时（有的端点会回 SSE / 纯文本）
+      //   走下面的手写兜底，但**失败原因一点不剩**。留一条 model.parse_fail 再往下走。
+      logParseFail(op(), "chat_json", resp, t);
+    }
 
     // 2) 兜底：老办法（有些端点的响应不是标准 JSON）
     try{

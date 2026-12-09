@@ -134,6 +134,25 @@ def _src_line(name, lineno):
     return lines[lineno - 1]
 
 
+def _count(name, literal):
+    """统计字面量在文件里的出现次数（反斜杠双写归一化后）。
+
+    这是「无行号耦合」的核心断言：
+      · `old`（改前的裸空格写法）出现次数必须是 0 —— 否则说明有地方退回了旧写法
+      · `new`（改后的 \\s* 写法）出现次数必须 >= 1 —— 否则说明新写法被删了/改坏了
+    用次数而不是「某一行含不含」，天然免疫行号漂移，
+    而且重复副本会被抓出来（不会像「全文找第一处」那样被遮蔽）。
+    """
+    norm = _load(name).replace('\\\\', '\\')
+    if literal not in norm:
+        return 0
+    return norm.count(literal)
+
+
+def _count_of(name, literal):
+    return _load(name).replace('\\\\', '\\').count(literal)
+
+
 def main():
     print('=' * 58)
     print('=== 1) 规则正确性 ===')
@@ -247,22 +266,25 @@ def main():
 
 
 def _check_one(label, fname, lineno, mode, old, new, flags):
-    """单条功能正则：源码形态 + 单调性 + 实命中。"""
-    line = _src_line(fname, lineno)
-    if line is None:
-        check('%s 行号存在' % label, False, '%s:%d 超界' % (fname, lineno))
-        return
-    # ① 源码里确实是改后的 \s* 写法，且不再有「汉字 空格 汉字」
-    #    Java 文件里的正则写在 Java 字符串中，反斜杠是双写的（\\s*），比对时归一化。
-    norm = line.replace('\\\\', '\\')
-    check('%s 已是 \\s* 写法' % label,
-          new in norm or re.sub(r'^ +', '', new) in norm,
-          line.strip()[:100])
-    body = re.search(r'/(.+?)/[a-z]*\s*[.)]', norm)
-    check('%s 行内正则无裸空格夹汉字' % label,
-          bool(body) and re.search(r'[\u4e00-\u9fa5] +[\u4e00-\u9fa5]',
-                                   body.group(1)) is None,
-          repr(body.group(1))[:90] if body else '未抠到正则')
+    """单条功能正则：源码形态 + 单调性 + 实命中。
+
+    「形态」这一项**不再按行号取行**（行号会被别的改动冲掉），改成看出现次数：
+      · old（改前的裸空格写法）出现 0 次  → 没有地方退回旧写法
+      · new（改后的 \\s* 写法）出现 >=1 次 → 新写法确实在
+    这两条都是真断言，不会因为「反正能在别处找到」而变成永真式。
+    lineno 只保留在 FUNC_REGEX 里当**历史记录**，不再参与判定（保留字段是为了
+    让 diff 小、也方便人肉对照）。
+    """
+    old_n = _count_of(fname, old)
+    new_n = _count_of(fname, new)
+
+    # ①-1 旧写法必须彻底消失（出现 0 次）
+    check('%s 已无旧裸空格写法' % label, old_n == 0,
+          'old×%d  %s' % (old_n, ('（旧写法仍在: ' + old[:60] + '）') if old_n else ''))
+
+    # ①-2 新写法必须存在，且**唯一**（出现 1 次；多于 1 次说明被复制粘贴到别处，需要人看）
+    check('%s \\s* 写法存在且唯一' % label, new_n == 1,
+          'new×%d  %s' % (new_n, new[:70]))
 
     o = _comp(old, flags)
     n = _comp(new, flags)

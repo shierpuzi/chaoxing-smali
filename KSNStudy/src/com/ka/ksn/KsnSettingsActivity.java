@@ -35,6 +35,9 @@ public class KsnSettingsActivity extends Activity {
     private Runnable bridgePollR;
     private TextView reasoningView;
     private TextView heroStatus;
+    private TextView logStatusRow;                     // 「日志与诊断」状态行
+    private android.os.Handler logPoll;                // 状态行轮询
+    private Runnable logPollR;
     private SeekBar sbCtx, sbTok, sbTemp, sbBatch;
     private TextView vCtx, vTok, vTemp, vBatch;
     private final int REQ_FACE=7771;
@@ -155,12 +158,23 @@ public class KsnSettingsActivity extends Activity {
         addButton(tcard,"测试题库连接 (免费库 + 逐张试卡密)", new View.OnClickListener(){ @Override public void onClick(View v){
             Toast.makeText(KsnSettingsActivity.this,"正在测题库…",Toast.LENGTH_SHORT).show();
             new Thread(new Runnable(){ @Override public void run(){
-                final String r=com.ka.ksn.KsnTiku.test(KsnSettingsActivity.this);
-                runOnUiThread(new Runnable(){ @Override public void run(){
-                    tikuStatRef.setText("卡密池: "+com.ka.ksn.KsnTiku.poolStatus(cfg.tikuKeys));
-                    new AlertDialog.Builder(KsnSettingsActivity.this).setTitle("题库连接测试").setMessage(r)
-                      .setPositiveButton("关闭",null).show();
-                }});
+                try{
+                    final String r=com.ka.ksn.KsnTiku.test(KsnSettingsActivity.this);
+                    runOnUiThread(new Runnable(){ @Override public void run(){
+                        try{
+                            tikuStatRef.setText("卡密池: "+com.ka.ksn.KsnTiku.poolStatus(cfg.tikuKeys));
+                            new AlertDialog.Builder(KsnSettingsActivity.this).setTitle("题库连接测试").setMessage(r)
+                              .setPositiveButton("关闭",null).show();
+                        }catch(Throwable t){ android.util.Log.w("KSN","题库测试回主线程失败: "+t); }
+                    }});
+                }catch(Throwable t){
+                    android.util.Log.w("KSN","题库测试后台线程异常: "+t);
+                    final String msg=String.valueOf(t);
+                    runOnUiThread(new Runnable(){ @Override public void run(){
+                        try{ Toast.makeText(KsnSettingsActivity.this,"测试题库失败: "+msg,Toast.LENGTH_LONG).show(); }
+                        catch(Throwable x){}
+                    }});
+                }
             }}).start();
         }});
         addButton(tcard,"复位题库状态 (清熔断 + 卡密池回到第 1 张)", new View.OnClickListener(){ @Override public void onClick(View v){
@@ -236,11 +250,22 @@ public class KsnSettingsActivity extends Activity {
         scard.addView(srow, lp(-1,-2,0));
         addButton(scard,"重取签到码 (从签到任务列表获取)", new View.OnClickListener(){ @Override public void onClick(View v){
             new Thread(new Runnable(){ @Override public void run(){
-                final String c=com.ka.ksn.KsnSign.fetchSignCodeFromList(KsnSettingsActivity.this);
-                runOnUiThread(new Runnable(){ @Override public void run(){
-                    signCodeRow.setText("签到码 (自动获取/缓存): "+com.ka.ksn.KsnSign.signCodeLine(KsnSettingsActivity.this));
-                    Toast.makeText(KsnSettingsActivity.this, c.length()>0?("已获取签到码 "+c+" · 签到页会自动填"):"列表里没扫到签到码 · 打开课程签到后台可自动捕获",Toast.LENGTH_LONG).show();
-                }});
+                try{
+                    final String c=com.ka.ksn.KsnSign.fetchSignCodeFromList(KsnSettingsActivity.this);
+                    runOnUiThread(new Runnable(){ @Override public void run(){
+                        try{
+                            signCodeRow.setText("签到码 (自动获取/缓存): "+com.ka.ksn.KsnSign.signCodeLine(KsnSettingsActivity.this));
+                            Toast.makeText(KsnSettingsActivity.this, c.length()>0?("已获取签到码 "+c+" · 签到页会自动填"):"列表里没扫到签到码 · 打开课程签到后台可自动捕获",Toast.LENGTH_LONG).show();
+                        }catch(Throwable t){ android.util.Log.w("KSN","签到码回主线程失败: "+t); }
+                    }});
+                }catch(Throwable t){
+                    android.util.Log.w("KSN","重取签到码后台线程异常: "+t);
+                    final String msg=String.valueOf(t);
+                    runOnUiThread(new Runnable(){ @Override public void run(){
+                        try{ Toast.makeText(KsnSettingsActivity.this,"重取签到码失败: "+msg,Toast.LENGTH_LONG).show(); }
+                        catch(Throwable x){}
+                    }});
+                }
             }}).start();
         }});
         addSwitch(scard,"人脸签到 (上传人脸)","faceSign");
@@ -268,6 +293,41 @@ public class KsnSettingsActivity extends Activity {
         addSection("后台保护 (电池/自启)");
         LinearLayout bgcard=addCard();
         addButton(bgcard,"后台增强 (忽略电池优化 + 打开电池/自启设置)", new View.OnClickListener(){ @Override public void onClick(View v){ enhanceBackground(); } });
+
+        // ---------- 日志与诊断 (排障: 状态行 + 开关 + 导出诊断包) ----------
+        addSection("日志与诊断");
+        LinearLayout lcard=addCard();
+        logStatusRow=new TextView(this); logStatusRow.setTextColor(0xFF444444); logStatusRow.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
+        logStatusRow.setPadding(dp(15),dp(10),dp(15),dp(4));
+        refreshLogRow();
+        lcard.addView(logStatusRow, lp(-1,-2,0));
+        TextView logTip=new TextView(this); logTip.setTextColor(0xFF8A97A8); logTip.setTextSize(TypedValue.COMPLEX_UNIT_SP,11);
+        logTip.setPadding(dp(15),0,dp(15),dp(8));
+        logTip.setText("日志只存本机应用私有目录, 卡密/密码/签到码/题干在落盘前就已脱敏。"
+          + "出问题时点「导出诊断包并发送」, 打出来的 zip 直接发给我们即可。");
+        lcard.addView(logTip, lp(-1,-2,0));
+        addSwitch(lcard,"启用日志","logEnabled");
+        addSwitch(lcard,"详细日志（D 级，复现问题时开）","logDebug");
+        addSwitch(lcard,"记录原始页面 dump（含题干，仅自己排障）","logRawDump");
+        addButton(lcard,"导出诊断包并发送", new View.OnClickListener(){ @Override public void onClick(View v){
+            startExportFlow();
+        }});
+        addButton(lcard,"查看最近日志（20 行）", new View.OnClickListener(){ @Override public void onClick(View v){
+            openRecentLogs();
+        }});
+        addButton(lcard,"打开日志目录", new View.OnClickListener(){ @Override public void onClick(View v){
+            openLogDir();
+        }});
+        addButton(lcard,"清空日志", new View.OnClickListener(){ @Override public void onClick(View v){
+            confirmClearLogs();
+        }});
+        // 2s 轮询状态行 (8s 后才首次刷新: 别和首屏渲染抢主线程), onPause 停
+        logPoll=new android.os.Handler(android.os.Looper.getMainLooper());
+        logPollR=new Runnable(){ @Override public void run(){
+            refreshLogRow();
+            if(logPoll!=null) logPoll.postDelayed(this,2000);
+        }};
+        if(logPoll!=null) logPoll.postDelayed(logPollR,8000);
 
         // 保存
         TextView save=new TextView(this); save.setText("保存配置"); save.setTextColor(Color.WHITE);
@@ -786,8 +846,22 @@ public class KsnSettingsActivity extends Activity {
           .setPositiveButton("校验", new android.content.DialogInterface.OnClickListener(){
             @Override public void onClick(android.content.DialogInterface d, int w){
                 final String code=in.getText().toString().trim();
-                new Thread(new Runnable(){ @Override public void run(){ final String r=KsnSign.checkSignCode(KsnSettingsActivity.this, code);
-                    runOnUiThread(new Runnable(){ @Override public void run(){ Toast.makeText(KsnSettingsActivity.this,"签到码: "+r,Toast.LENGTH_LONG).show(); }}); }}).start();
+                new Thread(new Runnable(){ @Override public void run(){
+                    try{
+                        final String r=KsnSign.checkSignCode(KsnSettingsActivity.this, code);
+                        runOnUiThread(new Runnable(){ @Override public void run(){
+                            try{ Toast.makeText(KsnSettingsActivity.this,"签到码: "+r,Toast.LENGTH_LONG).show(); }
+                            catch(Throwable t){ android.util.Log.w("KSN","校验签到码回主线程失败: "+t); }
+                        }});
+                    }catch(Throwable t){
+                        android.util.Log.w("KSN","校验签到码后台线程异常: "+t);
+                        final String msg=String.valueOf(t);
+                        runOnUiThread(new Runnable(){ @Override public void run(){
+                            try{ Toast.makeText(KsnSettingsActivity.this,"校验签到码失败: "+msg,Toast.LENGTH_LONG).show(); }
+                            catch(Throwable x){}
+                        }});
+                    }
+                }}).start();
             }}).show();
     }
 
@@ -797,8 +871,20 @@ public class KsnSettingsActivity extends Activity {
     private void runProbe(final String label, final ProbeTask task, final boolean modelList, final boolean thinking){
         Toast.makeText(this,"正在 "+label+"…",Toast.LENGTH_SHORT).show();
         new Thread(new Runnable(){ @Override public void run(){
-            final String res=task.run();
-            runOnUiThread(new Runnable(){ @Override public void run(){ onProbe(label,res,modelList,thinking); } });
+            // task.run() 是裸调用: 任何网络/解析异常都会直接终结这个线程并拖走整个进程,
+            // 所以这里必须兜住 —— 后台线程抛异常在 Android 上是 uncaught, 会崩应用。
+            String res;
+            try{
+                res = task.run();
+            }catch(Throwable t){
+                android.util.Log.w("KSN","探测 "+label+" 异常: "+t);
+                res = "ERR:"+label+" 失败 "+t;
+            }
+            final String r2=res;
+            runOnUiThread(new Runnable(){ @Override public void run(){
+                try{ onProbe(label,r2,modelList,thinking); }
+                catch(Throwable t){ android.util.Log.w("KSN","探测结果回主线程失败: "+t); }
+            }});
         }}).start();
     }
     private void onProbe(String label, String res, boolean modelList, boolean thinking){
@@ -927,7 +1013,9 @@ public class KsnSettingsActivity extends Activity {
         case "signUseLockLoc":return cfg.signUseLockLoc; case "signCodeAuto":return cfg.signCodeAuto; case "signAutoMakeup":return cfg.signAutoMakeup;
         case "signGesture":return cfg.signGesture; case "aiRecheck":return cfg.aiRecheck; case "continuousCtx":return "continuous".equals(cfg.contextMode); case "autoRelogin":return cfg.autoRelogin; case "keepSession":return cfg.keepSession; case "bgAutoSubmit":return cfg.bgAutoSubmit; case "autoBack":return cfg.autoBack; case "keepScreenOn":return cfg.keepScreenOn; case "bgKeepAwake":return cfg.bgKeepAwake;
         case "qrSign":return cfg.qrSign; case "photoSign":return cfg.photoSign; case "signOut":return cfg.signOut;
-        case "tikuFirst":return cfg.tikuFirst; case "tikuFree":return cfg.tikuFree; default:return false; } }
+        case "tikuFirst":return cfg.tikuFirst; case "tikuFree":return cfg.tikuFree;
+        case "logEnabled":return cfg.logEnabled; case "logDebug":return cfg.logDebug; case "logRawDump":return cfg.logRawDump;
+        default:return false; } }
     private void setBool(String k, boolean v){ switch(k){
         case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break;
         case "autoExam":cfg.autoExam=v;break; case "autoWork":cfg.autoWork=v;break; case "autoQuiz":cfg.autoQuiz=v;break;
@@ -938,7 +1026,14 @@ public class KsnSettingsActivity extends Activity {
         case "continuousCtx":cfg.contextMode=v?"continuous":"independent";break;
         case "autoRelogin":cfg.autoRelogin=v;break; case "keepSession":cfg.keepSession=v;break; case "bgAutoSubmit":cfg.bgAutoSubmit=v;break; case "autoBack":cfg.autoBack=v;break; case "keepScreenOn":cfg.keepScreenOn=v;break; case "bgKeepAwake":cfg.bgKeepAwake=v;break;
         case "qrSign":cfg.qrSign=v;break; case "photoSign":cfg.photoSign=v;break; case "signOut":cfg.signOut=v;break;
-        case "tikuFirst":cfg.tikuFirst=v;break; case "tikuFree":cfg.tikuFree=v;break; } }
+        case "tikuFirst":cfg.tikuFirst=v;break; case "tikuFree":cfg.tikuFree=v;break;
+        case "logEnabled":cfg.logEnabled=v;break; case "logDebug":cfg.logDebug=v;break; case "logRawDump":cfg.logRawDump=v;break; }
+        // 日志开关立即生效, 不用等「保存配置」重启: 用户开着面板复现问题时, 往往不会再去点保存
+        try{
+            if("logEnabled".equals(k)) com.ka.ksn.KsnLog.setEnabled(v);
+            else if("logDebug".equals(k)) com.ka.ksn.KsnLog.setDebug(v);
+            if("logEnabled".equals(k)||"logDebug".equals(k)||"logRawDump".equals(k)) saveCfgSilent();
+        }catch(Throwable t){ android.util.Log.w("KSN","应用日志开关失败: "+t); } }
 
     private void saveCfg(){
         try{
@@ -962,6 +1057,7 @@ public class KsnSettingsActivity extends Activity {
             o.put("autoRelogin", cfg.autoRelogin); o.put("keepSession", cfg.keepSession); o.put("bgAutoSubmit", cfg.bgAutoSubmit); o.put("keepScreenOn", cfg.keepScreenOn); o.put("bgKeepAwake", cfg.bgKeepAwake); o.put("autoBack", cfg.autoBack);
             o.put("qrSign", cfg.qrSign); o.put("photoSign", cfg.photoSign); o.put("signOut", cfg.signOut);
             putTiku(o);
+            o.put("logEnabled", cfg.logEnabled); o.put("logDebug", cfg.logDebug); o.put("logRawDump", cfg.logRawDump);
             // 保留 已 有 的 签到 位置/锁 定
             String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
                 if(old.has("signLocation")) o.put("signLocation", old.get("signLocation"));
@@ -991,6 +1087,7 @@ public class KsnSettingsActivity extends Activity {
         o.put("loginAccount",cfg.loginAccount==null?"":cfg.loginAccount); o.put("loginPassword",cfg.loginPassword==null?"":cfg.loginPassword);
         o.put("autoRelogin",cfg.autoRelogin); o.put("keepSession",cfg.keepSession);
         putTiku(o);
+        o.put("logEnabled", cfg.logEnabled); o.put("logDebug", cfg.logDebug); o.put("logRawDump", cfg.logRawDump);
         String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
             if(old.has("signLocation")) o.put("signLocation", old.get("signLocation"));
             if(old.has("signLocked")) o.put("signLocked", old.get("signLocked"));
@@ -1018,13 +1115,161 @@ public class KsnSettingsActivity extends Activity {
       try{ bridgeStatusRow.setText("双桥状态: "+com.ka.ksn.KsnInject.bridgeStatus()); }
       catch(Throwable t){ bridgeStatusRow.setText("双桥状态: 读取失败"); }
     }
+
+    // ---- 日志与诊断 ----
+    private void refreshLogRow(){
+      if(logStatusRow==null) return;
+      try{
+        String st=com.ka.ksn.KsnLog.stats();
+        StringBuilder sb=new StringBuilder("日志状态: ");
+        sb.append(st==null?"（读取失败）":st);
+        if(!cfg.logEnabled) sb.append(" · 总开关关");
+        if(cfg.logDebug) sb.append(" · D 级开");
+        logStatusRow.setText(sb.toString());
+      }catch(Throwable t){ logStatusRow.setText("日志状态: 读取失败"); }
+    }
+    /** 三段问答 → 后台 exportBundle → 主线程分享。中途任何一步失败都不崩，只弹 ERR: 原因 */
+    private void startExportFlow(){
+        try{
+            final EditText e1=new EditText(this); e1.setHint("例如: 交卷后点下一题, 页面卡住不动");
+            e1.setMinLines(2); e1.setGravity(Gravity.TOP|Gravity.START);
+            final EditText e2=new EditText(this); e2.setHint("例如: 应该自动进入下一题并继续作答");
+            e2.setMinLines(2); e2.setGravity(Gravity.TOP|Gravity.START);
+            final EditText e3=new EditText(this); e3.setHint("例如: 提示「找不到答题控件」, 之后再也不动了");
+            e3.setMinLines(2); e3.setGravity(Gravity.TOP|Gravity.START);
+            new AlertDialog.Builder(this)
+              .setTitle("导出诊断包 · 1/3 你刚才做了什么")
+              .setView(e1)
+              .setPositiveButton("下一步", new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){ askExport2(e2,e3,e1); }})
+              .setNegativeButton("取消",null).show();
+        }catch(Throwable t){ Toast.makeText(this,"打开导出流程失败: "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void askExport2(final EditText e2, final EditText e3, final EditText e1){
+        try{
+            new AlertDialog.Builder(this)
+              .setTitle("导出诊断包 · 2/3 原本期待")
+              .setView(e2)
+              .setPositiveButton("下一步", new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){ askExport3(e3,e1,e2); }})
+              .setNegativeButton("返回", new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){ startExportFlow(); }})
+              .show();
+        }catch(Throwable t){ Toast.makeText(this,"打开第 2 步失败: "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void askExport3(final EditText e3, final EditText e1, final EditText e2){
+        try{
+            new AlertDialog.Builder(this)
+              .setTitle("导出诊断包 · 3/3 实际出现")
+              .setView(e3)
+              .setPositiveButton("开始打包", new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){
+                    doExport(textOf(e1), textOf(e2), textOf(e3)); }})
+              .setNegativeButton("返回", new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){ askExport2(e2,e3,e1); }})
+              .show();
+        }catch(Throwable t){ Toast.makeText(this,"打开第 3 步失败: "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private String textOf(EditText e){
+        try{ return e==null?"":e.getText().toString().trim(); }catch(Throwable t){ return ""; }
+    }
+    private void doExport(final String what, final String expect, final String actual){
+        Toast.makeText(this,"正在打包诊断包…",Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable(){ @Override public void run(){
+            final String r;
+            try{ r=com.ka.ksn.KsnLog.exportBundle(KsnSettingsActivity.this, what, expect, actual); }
+            catch(Throwable t){ 
+                final String m="ERR:"+t;
+                runOnUiThread(new Runnable(){ @Override public void run(){
+                    try{ Toast.makeText(KsnSettingsActivity.this,"导出失败 "+m,Toast.LENGTH_LONG).show(); }catch(Throwable x){}
+                }});
+                return;
+            }
+            runOnUiThread(new Runnable(){ @Override public void run(){
+                try{
+                    refreshLogRow();
+                    if(r==null || r.startsWith("ERR:")){
+                        new AlertDialog.Builder(KsnSettingsActivity.this).setTitle("导出失败")
+                          .setMessage(r==null?"ERR:未知原因":r)
+                          .setPositiveButton("关闭",null).show();
+                        return;
+                    }
+                    final String zip=r;
+                    new AlertDialog.Builder(KsnSettingsActivity.this).setTitle("诊断包已生成")
+                      .setMessage("已打包到:\n"+zip+"\n\n点「发送」选微信/QQ/邮件发给我们。")
+                      .setPositiveButton("发送", new android.content.DialogInterface.OnClickListener(){
+                        @Override public void onClick(android.content.DialogInterface d, int w){ doShare(zip); }})
+                      .setNegativeButton("关闭",null).show();
+                }catch(Throwable t){ android.util.Log.w("KSN","导出结果展示失败: "+t); }
+            }});
+        }}).start();
+    }
+    private void doShare(final String zip){
+        try{
+            String r=com.ka.ksn.KsnLog.shareBundle(this, zip);
+            if(r==null || r.startsWith("ERR:")){
+                Toast.makeText(this,"分享失败 "+(r==null?"ERR:原因未知":r),Toast.LENGTH_LONG).show();
+                return;
+            }
+            Toast.makeText(this,"已拉起分享 · "+r.substring(3),Toast.LENGTH_LONG).show();
+        }catch(Throwable t){ Toast.makeText(this,"分享失败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void openRecentLogs(){
+        try{
+            String s=com.ka.ksn.KsnLog.recent(20);
+            if(s==null || s.length()==0) s="（本进程还没有日志记录）";
+            new AlertDialog.Builder(this).setTitle("最近 20 行日志")
+              .setMessage(s)
+              .setPositiveButton("复制", new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){ copyToClip("ksn-log", com.ka.ksn.KsnLog.recent(20)); }})
+              .setNegativeButton("关闭",null).show();
+        }catch(Throwable t){ Toast.makeText(this,"读取日志失败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void openLogDir(){
+        try{
+            java.io.File d=com.ka.ksn.KsnLog.logDir(this);
+            String p=(d==null)?"(日志目录不可用)":d.getAbsolutePath();
+            // 无 root 打不开系统文件管理器里的 /data/data, 所以只显示路径 + 复制, 不假装能「打开」
+            copyToClip("ksn-log-dir", p);
+            Toast.makeText(this,"日志目录:\n"+p+"\n（已复制到剪贴板; 无 root 打不开, 用「导出诊断包」取）",Toast.LENGTH_LONG).show();
+        }catch(Throwable t){ Toast.makeText(this,"取日志目录失败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void confirmClearLogs(){
+        try{
+            new AlertDialog.Builder(this).setTitle("清空日志")
+              .setMessage("会删掉日志目录下的所有 *.log（保留存活标记）。清完之后之前的排障记录就没了，确定？")
+              .setPositiveButton("清空", new android.content.DialogInterface.OnClickListener(){
+                @Override public void onClick(android.content.DialogInterface d, int w){
+                    try{
+                        int n=com.ka.ksn.KsnLog.clearLogs(KsnSettingsActivity.this);
+                        refreshLogRow();
+                        Toast.makeText(KsnSettingsActivity.this,"已清空 "+n+" 个日志文件",Toast.LENGTH_LONG).show();
+                    }catch(Throwable t){ Toast.makeText(KsnSettingsActivity.this,"清空失败 "+t,Toast.LENGTH_LONG).show(); }
+                }})
+              .setNegativeButton("取消",null).show();
+        }catch(Throwable t){ Toast.makeText(this,"打开确认框失败 "+t,Toast.LENGTH_LONG).show(); }
+    }
+    private void copyToClip(String label, String text){
+        try{
+            android.content.ClipData cd=android.content.ClipData.newPlainText(label, text==null?"":text);
+            android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+            if(cm!=null) cm.setPrimaryClip(cd);
+        }catch(Throwable t){ android.util.Log.w("KSN","复制到剪贴板失败: "+t); }
+    }
     @Override protected void onPause(){
       super.onPause();
       if(bridgePoll!=null && bridgePollR!=null) bridgePoll.removeCallbacks(bridgePollR);
+      if(logPoll!=null && logPollR!=null) logPoll.removeCallbacks(logPollR);
     }
     @Override protected void onResume(){
       super.onResume();
       if(bridgePoll!=null && bridgePollR!=null) bridgePoll.postDelayed(bridgePollR,1000);
+      // 日志状态行回到前台立刻刷一次, 并恢复 2s 轮询
+      refreshLogRow();
+      if(logPoll!=null && logPollR!=null){
+        logPoll.removeCallbacks(logPollR);
+        logPoll.postDelayed(logPollR,2000);
+      }
     }
     private int dp(int v){ return (int)(v*getResources().getDisplayMetrics().density); }
     private LinearLayout.LayoutParams lp(int w,int h,float weight){ LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(w,h); if(weight>0) p.weight=weight; return p; }

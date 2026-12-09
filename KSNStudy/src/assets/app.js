@@ -51,9 +51,147 @@
       ksnGetFace:function(){ return _ksnCall("face"); },
       ksnDump:function(a){ _ksnCall("dump",a); },
       ksnNotify:function(t,b){ _ksnCall("notify",t,b); },
+      ksnLog:function(j){ _ksnCall("log",j); },   // 二 路 桥 上 的 结 构 化 日 志 指 令 (native 分 发 case "log")
       ksnCopy:function(){}, ksnGetGesture:function(){ return ""; }, ksnSaveGesture:function(){}, ksnSetSignNow:function(){}
     };
   }
+
+  // ================= 结 构 化 日 志 (KsnLog): 事 件 名 严 格 照 3-适 配 方 案.md §3.2 的 表 =================
+  // 三 级 降 级: BRIDGE.ksnLog (JSI 同 步) → _ksnCall("log") (二 路 msg 桥) → console.log.
+  // 桥 是 晚 到 的 (学 习 通 webview 池 + native 重 试 注 册) → 先 进 有 界 队 列, 桥 接 上 后 一 次 性 补 发.
+  // 全 部 包 try: 日 志 坏 掉 绝 不 能 把 答 题 引 擎 带 停.
+  var _ksnLogQ=[];
+  var _ksnLogDropped=0;
+  var _noBridgeLogged=0;   // no_bridge 的边沿标记 (见 bridge.watch 里说明)
+  function _ksnUrlParts(u){
+    try{
+      var s=(""+(u||""));
+      // data:/about:/blob:/javascript: 没 有 host+path 的 语 义, 前 面 80 字 符 只 会 是
+      // 「data:image/png;base64,iVBOR…」 这 种 噪 音 (不 泄 漏 题 干, 但 污 染 日 志) → 直 接 空.
+      if(/^(data|about|blob|javascript|file):/i.test(s)){
+        if(/^file:/i.test(s)){
+          var mf=s.match(/^file:\/\/([^\/?#]*)([^?#]*)/);
+          if(mf) return {host:mf[1], path:mf[2]||""};
+        }
+        return {host:"", path:""};
+      }
+      var m=s.match(/^([a-zA-Z][a-zA-Z0-9+.\-]*):\/\/([^\/?#]*)([^?#]*)/);
+      if(m) return {host:m[2], path:m[3]||""};
+      var q=s.indexOf("?");
+      return {host:"", path:(q>=0?s.slice(0,q):s).slice(0,80)};
+    }catch(_){ return {host:"", path:""}; }
+  }
+  // 当 前 页 host+path (query 整 段 丢 弃: enc/cpi/userId/rcode 全 在 query 里)
+  function ksnHere(){ try{ return (location.hostname||"")+(location.pathname||""); }catch(_){ return ""; } }
+  function _ksnLogDrain(){
+    try{
+      if(!_ksnLogQ || !_ksnLogQ.length){
+        // 队列 空, 但 之 前 有 因 为 桥 不 在 而 被 丢 掉 的 → 补 一 条 log.drop (文 档 §3.2 有 这 个 事 件)
+        if(_ksnLogDropped>0 && BRIDGE && typeof BRIDGE.ksnLog==="function"){
+          var dn=_ksnLogDropped; _ksnLogDropped=0;
+          try{ BRIDGE.ksnLog(JSON.stringify({mod:"log", event:"log.drop", data:{dropped:dn}})); }catch(_){ _ksnLogDropped=dn; }
+        }
+        return;
+      }
+      if(!BRIDGE || typeof BRIDGE.ksnLog!=="function") return;
+      var a=_ksnLogQ; _ksnLogQ=[];
+      for(var i=0;i<a.length;i++){ try{ BRIDGE.ksnLog(a[i]); }catch(_){} }
+      // 补 发 完 顺 带 上 报 丢 弃 数 (有 就 报, 没 有 就 不 报)
+      if(_ksnLogDropped>0){
+        var dn2=_ksnLogDropped; _ksnLogDropped=0;
+        try{ BRIDGE.ksnLog(JSON.stringify({mod:"log", event:"log.drop", data:{dropped:dn2}})); }catch(_){ _ksnLogDropped=dn2; }
+      }
+    }catch(_){}
+  }
+  function ksnLog(mod, event, data){
+    try{
+      var o={mod:(""+(mod||"web")).slice(0,32), event:(""+(event||"web.unknown")).slice(0,64)};
+      if(data) o.data=data;
+      var j=JSON.stringify(o);
+      if(BRIDGE && typeof BRIDGE.ksnLog==="function"){ try{ BRIDGE.ksnLog(j); return true; }catch(_){} }
+      if(_ksnM && typeof _ksnM.postMessage==="function"){ try{ _ksnCall("log", j); return true; }catch(_){} }
+      try{ if(_ksnLogQ.length<40) _ksnLogQ.push(j); else _ksnLogDropped++; }catch(_){}
+      try{ if(log) log("[KSN] "+o.event+" "+j); }catch(_){}
+      return false;
+    }catch(_){ return false; }
+  }
+  // web.gate: 「为 什 么 这 一 轮 没 答」. 主 循 环 1.5s 一 轮, 不 限 频 会 把 日 志 刷 爆
+  // → 同 一 「轮」里 同 一 reason 只 记 一 次.
+  //
+  // 「轮」的 定 义 = 页 面(host+path) + 题 目 指 纹(answeredKey) + **引 擎 可 用 性 签 名**.
+  // 为 什 么 要 第 三 项: 单 靠 前 两 项, 「暂 停 → 放 行 → 再 暂 停」(页 面/题 目 都 没 变)
+  // 的 第 二 次 暂 停 会 被 静 默 吞 掉, 而 状 态 转 变 本 身 是 一 次 新 的 故 障, 必 须 记 得 下 来.
+  //
+  // 但 签 名 只 放 **真 正 决 定 「能 不 能 答 题」 的 位** (ksnOn / __ksnSubmitted / BRIDGE),
+  // **不 放 submitAttempted** —— 那 是 「本 轮 内 部 的 交 卷 进 度」, 交 卷 前 后 会 翻 转,
+  // 塞 进 轮 次 键 会 让 整 桶 被 反 复 清 空, 本 该 压 住 的 submit_watch / not_valid 就 重 复 记 了.
+  var _gateRoundKey="", _gateRoundSeen={};
+  function ksnGateSig(){
+    try{
+      return (ksnOn?"1":"0") + (window.__ksnSubmitted?"1":"0") + (BRIDGE?"1":"0");
+    }catch(_){ return "-"; }
+  }
+  function ksnGate(reason, extra){
+    try{
+      var r=(""+(reason||""));
+      if(!r) return;
+      var round=ksnHere()+"#"+(""+answeredKey)+"#"+ksnGateSig();
+      if(round!==_gateRoundKey){ _gateRoundKey=round; _gateRoundSeen={}; }
+      if(_gateRoundSeen[r]) return;
+      _gateRoundSeen[r]=1;
+      var d={reason:r};
+      if(extra){ for(var k in extra){ if(extra.hasOwnProperty(k) && extra[k]!=null) d[k]=extra[k]; } }
+      ksnLog("web","web.gate",d);
+    }catch(_){}
+  }
+  // page.kind: 判 定 出 考 试/作 业/签 到 页 → 同 页 同 一 轮 只 记 一 次
+  var _pkNoteKey="";
+  function ksnPageKindNote(kind){
+    try{
+      if(!kind) return;
+      var key=kind+"|"+ksnHere()+"|"+(""+answeredKey);
+      if(key===_pkNoteKey) return;
+      _pkNoteKey=key;
+      ksnLog("web","page.kind",{kind:(""+kind).slice(0,16), url_host:(location.hostname||"").slice(0,80), url_path:(location.pathname||"").slice(0,120)});
+    }catch(_){}
+  }
+  // 原 始 dump 总 闸 (含 整 页 HTML / 题 干): 默 认 关, 只 有 用 户 在 设 置 里 显 式 打 开 logRawDump 才 发
+  function rawDumpOn(){ try{ return !!(CFG && CFG.logRawDump); }catch(_){ return false; } }
+  function ksnLogDebugOn(){ try{ return !!(CFG && CFG.logDebug); }catch(_){ return false; } }
+
+  // safeInterval: setInterval 会 把 回 调 里 的 异 常 静 默 吞 掉 (表 现 就 是 「引 擎 不 动 作, 日 志 一 条 没 有」)
+  function safeInterval(fn, ms, tag){
+    var name=(""+(tag||"timer")).slice(0,24);
+    var t=null;
+    function safeRun(){
+      try{ fn(); }
+      catch(e){
+        try{ ksnLog("web","web.timer.err",{tag:name, err:((e&&e.message)?""+e.message:""+e).slice(0,160)}); }catch(_){}
+        try{ ksnDiag("timer EXCEPTION "+name+": "+(e&&e.message?e.message:e)); }catch(_){}
+      }
+    }
+    try{ t=setInterval(safeRun, ms); }catch(_){ t=null; }
+    return t;
+  }
+
+  // ---------- 全 局 异 常 兜 底: 之 前 app.js 零 覆 盖, 出 了 错 只 在 控 制 台 一 闪 而 过 ----------
+  try{
+    window.onerror=function(msg, src, line, col, err){
+      try{
+        var p=_ksnUrlParts(src);
+        ksnLog("web","web.js.onerror",{msg:(""+(msg||"")).slice(0,160), src_host:p.host.slice(0,80), src_path:p.path.slice(0,80), line:(line||0)});
+      }catch(_){}
+      return false;
+    };
+    window.addEventListener("unhandledrejection",function(e){
+      try{
+        var r=(e&&e.reason)||"";
+        var msg=(r&&r.message)?(""+r.message):(""+r);
+        ksnLog("web","web.js.reject",{msg:msg.slice(0,160), src_host:"", src_path:"", line:0});
+      }catch(_){}
+    });
+  }catch(_){}
+
   function ksnRebindBridge(){
     if(BRIDGE && ksnBridgeKind!=="none") return true;
     if(typeof window.kaKsnBridge!=="undefined" && window.kaKsnBridge){ BRIDGE=window.kaKsnBridge; ksnBridgeKind="jsi"; setMsg("KSN 桥 JSI 接上"); }
@@ -71,19 +209,25 @@
   window.__ksnBridgeRebind=function(){ var ok=ksnRebindBridge(); if(ok) ksnNotify("KSN 桥已重建", "JS 双桥重绑成功: "+ksnBridgeKind); return ok; };
   // 桥 看 门 狗 (实 时 动 态 监 测): 每 2.5s 看 一 眼 — 双 桥 都 没 有 → 重 检 重 绑;
   //   重 连 成 功 → 系 统 通 知 + 当 前 是 题 页 立 刻 补 一 轮 答 题; 只 有 JSI 且 它 消 失 (页 面 刷 新) → 试 二 路 桥 接 管
-  setInterval(function(){
-    try{
-      var jsiGone = (ksnBridgeKind==="jsi" && !(typeof window.kaKsnBridge!=="undefined" && window.kaKsnBridge));
-      if(!BRIDGE || jsiGone){
-        if(ksnRebindBridge()){
-          if(ksnBridgeEver) setMsg("KSN 桥重连 ("+ksnBridgeKind+")");
-          else ksnBridgeEver=true;
-          if(!jsiGone) ksnNotify("KSN 双桥重连", "监测到桥断开后自动重建: "+ksnBridgeKind);
-          if(ksnOn && pageKind()){ doScan(); doAI(); }   // 题 页 上 立 刻 补 答, 不 等 下 一 轮 3s 循 环
-        }
+  safeInterval(function(){
+    var jsiGone = (ksnBridgeKind==="jsi" && !(typeof window.kaKsnBridge!=="undefined" && window.kaKsnBridge));
+    if(!BRIDGE || jsiGone){
+      if(ksnRebindBridge()){
+        if(ksnBridgeEver) setMsg("KSN 桥重连 ("+ksnBridgeKind+")");
+        else ksnBridgeEver=true;
+        if(!jsiGone) ksnNotify("KSN 双桥重连", "监测到桥断开后自动重建: "+ksnBridgeKind);
+        if(ksnOn && pageKind()){ doScan(); doAI(); }   // 题 页 上 立 刻 补 答, 不 等 下 一 轮 3s 循 环
       }
-    }catch(_){}
-  },1500);   // 桥 看 门 狗 1.5s (原 2.5s): 掉 线 后 更 快 重 连
+    }
+    // 桥 一 接 上 就 把 桥 不 在 时 攒 下 的 日 志 补 发 出 去 (有 界, 最 多 40 条)
+    _ksnLogDrain();
+    // no_bridge 用**独立**的边沿标记, 不 读 _gateRoundSeen:
+    // 那 个 桶 会 被 ksnGate 整 体 换 新 对 象, 在 这 里 预 判 会 读 到 已 清 空 的 桶 → 每 轮 重 记 (1.5s 刷屏).
+    // 语 义 也 应 该 是 边 沿: 「桥 从 有 到 无」才 记 一 次, 桥 恢 复 后 复 位, 以 便 下 次 掉 线 再 记。
+    if(!BRIDGE){
+      if(!_noBridgeLogged){ _noBridgeLogged=1; ksnGate("no_bridge"); }
+    } else { _noBridgeLogged=0; }
+  },1500,"bridge.watch");   // 桥 看 门 狗 1.5s (原 2.5s): 掉 线 后 更 快 重 连
   var log = (typeof console!=="undefined" && console.log)? console.log : null;
   function setMsg(m){ if(log){ try{ log("[KSN] "+m); }catch(_){} } }
 
@@ -406,6 +550,8 @@
   var _scanDumped = {};
   function ksnDumpDom(tag){
     try{
+      // 含整页结构/文本 → 必须受 logRawDump 控制 (默认关), 否则等于每条都往 native 起一次线程
+      if(!rawDumpOn()) return;
       if(_scanDumped[tag]) return; _scanDumped[tag]=1;
       var lines=[];
       lines.push("URL="+location.href.slice(0,120));
@@ -453,6 +599,8 @@
   var _domExported = {};
   function ksnDumpRealDom(why){
     try{
+      // 含 sampleHtml (整块 outerHTML = 题干+选项) → 必须受 logRawDump 控制 (默认关)
+      if(!rawDumpOn()) return;
       var key=location.href.slice(0,120)+"|"+why;
       if(_domExported[key]) return; _domExported[key]=1;
 
@@ -782,10 +930,13 @@
 
   // ---------- 隐蔽: 无可见 UI ----------
   var lastQuestions=[];
+  // 原始 dump (含题干/选项/整页文本) → 默认**不发**, 只有用户显式打开 logRawDump 才发.
+  // 省的不只是流量: native 侧 ksnDump 每条都起一次线程 + 落盘.
   function dumpToBackend(kind, payload){
     var ok=false;
+    if(!rawDumpOn()) return ok;
     if(BRIDGE && typeof BRIDGE.ksnDump==="function"){
-      try{ BRIDGE.ksnDump(JSON.stringify({kind:kind, url:location.href, time:new Date().toISOString(), data:payload})); ok=true; }catch(e){}
+      try{ BRIDGE.ksnDump(JSON.stringify({kind:kind, url:ksnHere(), time:new Date().toISOString(), data:payload})); ok=true; }catch(e){}
     }
     return ok;
   }
@@ -841,9 +992,10 @@
   function ksnDiag(why){
     try{
       var g=(typeof autoGate==="function")?(function(){try{return JSON.stringify({exam:autoGate("exam"),work:autoGate("work")});}catch(_){return "?";}})():"-";
-      var msg="DIAG "+why+" on="+ksnOn+" pageKind="+(typeof pageKind==="function"?pageKind():"-")
-              +" auto="+g;
-      // 优先走桥（会落到 logcat 的 KSN tag）
+      var pk="-"; try{ pk=(""+(typeof pageKind==="function"?(""+pageKind()):"-")); }catch(_){}
+      var msg="DIAG "+why+" on="+ksnOn+" pageKind="+pk+" auto="+g;
+      // web.diag: 接 到 ksnLog, 同 时 保 留 老 的 ksnDump/console 旁 路
+      ksnLog("web","web.diag",{why:(""+why).slice(0,120), on:ksnOn?1:0, kind:pk.slice(0,16)});      // 优先走桥（会落到 logcat 的 KSN tag）—— 这是既有 logcat 旁路，保持不动
       if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(msg); }catch(_){} }
       // 桥不可用时退回 console —— 至少能在 WebView 调试里看到，
       // 也避免「诊断本身因为桥没绑上而完全静默」。
@@ -919,7 +1071,12 @@
     return null;
   }
   // 答 案 是 不 是 一 个 错 误 响 应 (未 配 key / 端 点 / 鉴 权 / 超 时 / HTTP 错 …): 是 → 不 填 错 误 文 本, 不 自 动 交 卷
-  function isErrResp(r){ var s=(""+r).trim(); if(!s)return true;
+  function isErrResp(r){
+    var bad=_isErrResp(r);
+    if(bad){ try{ if(typeof ksnGate==="function") ksnGate("answer_invalid"); }catch(_){} }
+    return bad;
+  }
+  function _isErrResp(r){ var s=(""+r).trim(); if(!s)return true;
     if(/^ERR:?/i.test(s)||/^no protocol/i.test(s))return true;
     if(/^HTTP\s*(4\d\d|5\d\d)/i.test(s))return true;
     try{ var o=JSON.parse(s); if(o&&o.error&&(o.answers==null||!Array.isArray(o.answers)))return true; }catch(_){}
@@ -927,6 +1084,7 @@
     if(/timeout|timed out|ECONNREFUSED|ENOTFOUND|401|403|404|429|500|502|503|failed to fetch|network/i.test(s))return true;
     return false; }
   var ksnLastAnswerValid=false;   // 本 次 AI 回 填 的 答 案 是 不 是 真 的 (非 错 误); 自 动 交 卷 只 在 有 效 时 才 触 发
+  var ksnLastFillN=0;             // 本 次 真 正 写 进 页 面 的 处 数 (给 web.answer.round 的 filled 用)
   function setNativeValue(el,val){ try{ var proto=el.tagName==="TEXTAREA"?HTMLTextAreaElement.prototype:(el.tagName==="INPUT"?HTMLInputElement.prototype:HTMLElement.prototype); var d=Object.getOwnPropertyDescriptor(proto,"value"); if(d&&d.set){ d.set.call(el,val); el.dispatchEvent(new Event("input",{bubbles:true})); el.dispatchEvent(new Event("change",{bubbles:true})); } else { el.value=val; } }catch(e){} }
 
   // 归一化：去空白、去各种括号、转小写。题干/选项的模糊匹配全靠它。
@@ -948,6 +1106,13 @@
     var qs=scan(); lastQuestions=qs;
     var nimg=qs.reduce(function(a,q){return a+(q.images?q.images.length:0);},0);
     setMsg("scanned "+qs.length+" q / "+nimg+" img");
+    // 只 记 数 量 与 题 型 计 数, 不 记 题 干 (含 图 题 单 独 计 一 个 nimg)
+    try{
+      var types={};
+      for(var i=0;i<qs.length;i++){ var t=(""+(qs[i]&&qs[i].type||"page")).slice(0,8); types[t]=(types[t]||0)+1; }
+      ksnLog("web","web.answer.round.scan",{n:qs.length, nimg:nimg, types:types});
+    }catch(_){}
+    if(qs.length===0) ksnGate("scan_zero");
     return qs.length;
   }
   function doCopy(){
@@ -982,6 +1147,7 @@
 
   function fillAnswers(r){
     var raw=(""+r).trim();
+    ksnLastFillN=0;
     if(isErrResp(raw)){ ksnLastAnswerValid=false; setMsg("模型未回答 (未配 key/端点或调用失败), 未填写"); return "模型未回答 · 未填写 (请检查 KSN 设置)"; }
     var a=tryParseAnswers(raw);
     // ============================================================
@@ -999,20 +1165,20 @@
     if(a&&a.length){
       var n=window.__ksnAutoFill(a);
       n=(typeof n==="number")?n:0;
-      ksnLastAnswerValid=(n>0);
+      ksnLastAnswerValid=(n>0); ksnLastFillN=n;
       setMsg("filled "+n+" / "+a.length);
-      if(n<=0) return "已取到答案但未填进去 ("+a.length+" 题) · 停在本页不翻";
+      if(n<=0){ ksnGate("fill_zero",{n:a.length}); return "已取到答案但未填进去 ("+a.length+" 题) · 停在本页不翻"; }
       return "已回填 "+n+" / "+a.length+" 题";
     }
     if(raw){
       var n2=window.__ksnAutoFill([{qid:"q0",value:raw}]);
       n2=(typeof n2==="number")?n2:0;
-      ksnLastAnswerValid=(n2>0);
+      ksnLastAnswerValid=(n2>0); ksnLastFillN=n2;
       setMsg("answered: "+raw.slice(0,40));
-      if(n2<=0) return "已取到答案但未填进去 · 停在本页不翻";
+      if(n2<=0){ ksnGate("fill_zero",{n:1}); return "已取到答案但未填进去 · 停在本页不翻"; }
       return "已作答: "+raw.slice(0,40);
     }
-    ksnLastAnswerValid=false; return "无答案";
+    ksnLastAnswerValid=false; ksnGate("fill_zero",{n:0}); return "无答案";
   }
 
   window.__ksnAutoFill=function(answers){
@@ -1824,7 +1990,12 @@
         return;
       }
       setTimeout(function(){
-        try{ homePagerTick(); }catch(_){}      // 翻 到 下 一 题 (只 在 __ksnAnsPage===cur 且 非 末 题 时 点 Next)
+        try{
+          // 注 意: 这 里 翻 的 是 「同 一 套 内 的 题 页」, 不 是 「作 业 列 表 里 的 下 一 套」
+          // → 不 能 用 work.chain.next (那 个 只 在 下 面 chain 定 时 器 里 点 列 表 入 口 时 打);
+          // 翻 页 本 身 由 homePagerTick 的 work.page.next 记 录.
+          homePagerTick();                      // 翻 到 下 一 题 (只 在 __ksnAnsPage===cur 且 非 末 题 时 点 Next)
+        }catch(_){}
         setTimeout(function(){
           try{
             var qs=scan();
@@ -1838,11 +2009,29 @@
   function doAI(){
     if(answering) return;
     if(!lastQuestions.length) doScan();
-    if(!lastQuestions.length){ setMsg("no questions"); return; }
+    if(!lastQuestions.length){ setMsg("no questions"); ksnGate("scan_zero"); return; }
     var _sid=ksnSessionId(); if(_sid!==ksnSession.id){ ksnResetSession(); ksnSession.id=_sid; }  // 换 作 业/考 试 → 新 对 话
     answering=true;
     setMsg("AI answering (native Agnes, "+lastQuestions.length+" q)…");
-    var finished=function(){ answering=false; };
+    // 一 轮 答 题 的 汇 总 埋 点: 从 doAI 入 口 到 finished() 收 尾, 只 记 计 数 与 耗 时 (不 含 题 干/答 案)
+    // 注 意: 文 档 §3.2 的 web.answer.round 还 有 一 个 `hit` 字 段 (题 库 命 中 数),
+    // 但 那 个 值 只 在 native (KsnAgnes.java) 里 有, JS 侧 拿 不 到。
+    // 硬 填 0 会 被 误 读 成 「题 库 一 次 都 没 命 中」, 比 不 打 更 糟 → 这 里 **不打 hit**（宁缺毋假）.
+    var _round={t0:Date.now(), scanned:lastQuestions.length, filled:0, model:"native", done:false, fillSeen:ksnLastFillN};
+    var _roundDone=function(){
+      try{
+        if(_round.done) return; _round.done=true;
+        // filled 取「本轮开始时的值 → 现在的值」里更可信的那个:
+        //   · 本轮内若 fillAnswers 真的跑过, ksnLastFillN 会变, 取现值正确
+        //   · 若本轮早退(含图无视觉模型等)没跑过 fillAnswers, 现值可能是**上一轮留下的**,
+        //     此时取快照更诚实, 避免把上一轮的填充数算到这一轮头上
+        var nv=(typeof ksnLastFillN==="number")?ksnLastFillN:0;
+        _round.filled=(nv!==_round.fillSeen)?nv:_round.fillSeen;
+        ksnLog("web","web.answer.round",{n:_round.scanned, scanned:_round.scanned, filled:_round.filled,
+          model:(""+_round.model).slice(0,16), ms:Date.now()-_round.t0});
+      }catch(_){}
+    };
+    var finished=function(){ answering=false; _roundDone(); };
     var _hasImg=lastQuestions.some(function(q){return q.images&&q.images.length;});
     // 纯文本题 → native Agnes 最快 (0.6s/批); 带图题 → 走 视觉 路径 (下面 fetch, 受「支持视觉」开关 门控)
     if(!_hasImg && BRIDGE && typeof BRIDGE.ksnAnswer==="function"){
@@ -1864,7 +2053,7 @@
         };
         if(r && typeof r.then==="function"){ r.then(handle); }   // 二 路 桥 (ksnmsg) 异 步
         else { handle(r); return; }                              // JSI 同 步 (120)
-      }catch(e){ setMsg("native error:"+e); }
+      }catch(e){ setMsg("native error:"+e); ksnGate("model_err",{src:"native"}); }
     }
     loadCfg(function(cfg){
       var hasImg=lastQuestions.some(function(q){return q.images&&q.images.length;});
@@ -1880,6 +2069,7 @@
       }
       var hasImgNow=hasImg;
       function startFetch(fUserMsg, fUseModel, fCfg){
+        try{ _round.model=(fUseModel?"model":""); }catch(_){}
         var msgs=[{role:"system",content:fCfg.systemPrompt||DEFAULTCFG.systemPrompt},{role:"user",content:fUserMsg}];
         var reasonEff=(fCfg.deepThink&&fCfg.reasoning&&fCfg.reasoning!=="none")?fCfg.reasoning:(fCfg.deepThink?"high":"none");
         var isResp=(fCfg.mode==="responses");
@@ -1898,15 +2088,15 @@
             if(isResp){ content=(d&&d.output_text)||ksnResponsesText(d)||JSON.stringify(d); }
             else{ content=(d&&d.choices&&d.choices[0]&&d.choices[0].message&&d.choices[0].content)||JSON.stringify(d); }
             var ans=tryParseAnswers(content);
-            if(ans&&ans.length && !isErrResp(content)){ var _n3=window.__ksnAutoFill(ans); _n3=(typeof _n3==="number")?_n3:0; ksnLastAnswerValid=(_n3>0); if(_n3>0) window.__ksnAnsPage=curPageNum(); dumpToBackend("answers",{questions:batchText(lastQuestions),answerResult:"filled "+_n3+"/"+ans.length+" (fetch)",raw:content}); }
-            else { ksnLastAnswerValid=false; dumpToBackend("answers",{questions:batchText(lastQuestions),answerResult:"raw-fetched/err",raw:content});
+            if(ans&&ans.length && !isErrResp(content)){ var _n3=window.__ksnAutoFill(ans); _n3=(typeof _n3==="number")?_n3:0; ksnLastAnswerValid=(_n3>0); ksnLastFillN=_n3; if(_n3>0) window.__ksnAnsPage=curPageNum(); else ksnGate("fill_zero",{n:ans.length}); if(rawDumpOn()) dumpToBackend("answers",{questions:batchText(lastQuestions),answerResult:"filled "+_n3+"/"+ans.length+" (fetch)",raw:content}); }
+            else { ksnLastAnswerValid=false; if(rawDumpOn()) dumpToBackend("answers",{questions:batchText(lastQuestions),answerResult:"raw-fetched/err",raw:content});
               if(!isErrResp(content) && !hasImgNow){ ksnFallbackFill(); }
               else if(hasImgNow){ setMsg("视觉未答出 → 不填写 (图题不瞎选)"); }
               else { setMsg("AI 未回答 (fetch)"); } }
             finished();
             ksnChainNext();
           })
-          .catch(function(e){ setMsg("fetch blocked("+e+")"); finished(); });
+          .catch(function(e){ setMsg("fetch blocked("+e+")"); ksnGate("model_err",{src:"fetch"}); finished(); });
       }
       var sendImg = hasImg;   // 有 图 且 有 视 觉 → 发 图; 纯 文 本 → 原 路 径
       var userMsg, useModel;
@@ -1975,6 +2165,8 @@
     // forceAfterDeadline: 即使页面显示 已提交/已完成/已过期 也继续点提交 (用户 2026-11-13 要求)
     var body=(document.body&&document.body.innerText||"").slice(0,3000);
     var deadlinePassed=/已提交|提交成功|已完成|已交卷|已过期|已截止|超过.*时间/.test(body);
+    // 提 交 埋 点: 按 当 前 页 型 分 到 work.* / exam.* 主 轴
+    var sk="work"; try{ if(pageKind()==="exam") sk="exam"; }catch(_){}
     if(submitAttempted && deadlinePassed){ setMsg("submit already done or page shows finished"); return; }
     unlockButtons();
     var btn=findSubmitBtn();
@@ -1991,7 +2183,8 @@
       try{ btn.click(); }catch(_){}
       submitAttempted=true;
       setMsg("submit clicked"+(deadlinePassed?" (after-deadline force)":""));
-      dumpToBackend("submit", {deadlinePassed:deadlinePassed, url:location.href});
+      ksnLog(sk,sk+".submit.attempt",{reason:(deadlinePassed?"after_deadline":"normal")});
+      if(rawDumpOn()) dumpToBackend("submit", {deadlinePassed:deadlinePassed, url:ksnHere()});
       // 确 认 提 交 弹 窗: 学 习通 的 弹 窗 按 钮 无 inline onclick, 单 一 .click() 点 不 动 →
       // 用 真 实 事 件 序 列 (touch/mouse/click) 健 壮 点 击, 并 在 8s 内 重 试 多 次 (弹 窗 出 现 有 延 迟)
       function robustClick(el){
@@ -2024,13 +2217,14 @@
         return false;
       }
       var tries=0;
-      var t=setInterval(function(){
+      var t=safeInterval(function(){
         tries++;
         var done=confirmModal();
         if(done || tries>=5){ clearInterval(t); }
-      },1600);   // 1.6s × 5 ≈ 8s 内 重 试, 直 到 弹 窗 出 现 且 点 成
+      },1600,"submit.confirm");   // 1.6s × 5 ≈ 8s 内 重 试, 直 到 弹 窗 出 现 且 点 成
     } else {
       setMsg("no submit button found"+(deadlinePassed?" (after-deadline, nothing to click)":""));
+      ksnGate("submit_watch",{phase:"no_btn"});
     }
   }
 
@@ -2065,6 +2259,11 @@
   // 面板分科开关: 考试 / 作业 / 随堂 各自独立; 自动交 单独控
   function pageKind(){
     var h=location.href;
+    var k=_pageKindRaw(h);
+    if(k) ksnPageKindNote(k);   // page.kind: 同 页 同 轮 只 记 一 次
+    return k;
+  }
+  function _pageKindRaw(h){
     if(/activequiz|stuActive|随堂/i.test(h)) return "quiz";
     if(/work\/(dowork|task|phone)|workdo|answerQuestion|doHomeWork/i.test(h)) return "work";
     if(/exam\/(do|test)|onlineexam|examin|examdo|exam-ans/i.test(h)) return "exam";
@@ -2073,33 +2272,43 @@
   }
   var answeredKey="";
   var _diagTicks=0;
+  // 主循环异常限频用（见下面 catch 里的说明）
+  var _loopErrMsg="", _loopErrAt=0;
+  // 心跳自己的计数器。
+  // **不能**复用 _diagTicks: 那个变量被主循环的 4 个分支和心跳自己共 5 处 ++,
+  // 取模 30 得到的是「所有消费者的总增量」, 实测约 18s 一条且间隔抖动,
+  // 达不到「30 tick 一条」的要求。单独计数才是真的 30s。
+  var _hbTicks=0;
   // 心跳：最原始的存在证明。
   // 不依赖 pageKind / ksnOn / CFG，只要脚本活着就会打。
   // 用来区分「脚本没跑」「跑了但被门控挡住」这两种完全不同的故障。
+  // 降到每 30 tick（30s）一条：5s 一条会把日志文件刷爆。
   try{
-    setInterval(function(){
-      try{
-        _diagTicks++;
-        if(_diagTicks % 5 !== 1) return;
-        var hb="HEART on="+ksnOn+" bridge="+(BRIDGE?1:0)
-               +" pk="+(typeof pageKind==="function"?(""+pageKind()):"-")
-               +" u="+(""+(location.hostname||"")).slice(0,20);
-        try{ if(log) log("[KSN] "+hb); }catch(_){}
-        if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(hb); }catch(_){} }
-      }catch(_){}
-    },1000);
+    safeInterval(function(){
+      _hbTicks++;
+      if(_hbTicks % 30 !== 1) return;
+      var pk="-"; try{ pk=(""+(typeof pageKind==="function"?(""+pageKind()):"-")); }catch(_){}
+      // 心 跳 → 走 web.diag (文 档 §3.2 有 的 事 件; 不 自 造 web.heartbeat).
+      // 只 记 状 态 位, 不 含 题 干/URL query.
+      ksnLog("web","web.diag",{why:"heartbeat", on:ksnOn?1:0, bridge:(BRIDGE?1:0), kind:pk.slice(0,16), url_host:(""+(location.hostname||"")).slice(0,60)});
+      var hb="HEART on="+ksnOn+" bridge="+(BRIDGE?1:0)+" pk="+pk+" u="+(""+(location.hostname||"")).slice(0,20);
+      try{ if(log) log("[KSN] "+hb); }catch(_){}
+      // logcat 旁路保留 (不含题干/答案, 只有状态位), 不受 logRawDump 影响
+      if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(hb); }catch(_){} }
+    },1000,"heartbeat");
   }catch(_){}
 
-  setInterval(function(){
+  safeInterval(function(){
     if(!ksnOn){
       // 每 5 秒说一次「我还关着」，否则页面看起来在空转
-      if((_diagTicks++ % 5)===0) ksnDiag("loop: ksnOn=false, 等原生放行");
+      if((_diagTicks++ % 5)===0){ ksnDiag("loop: ksnOn=false, 等原生放行"); ksnGate("ksnOn_false"); }
       return;
     }
-    if(window.__ksnSubmitted) return;   // 已 交 卷 → 不 再 扫 题/重 答/重 提 交
+    if(window.__ksnSubmitted){ ksnGate("already_submitted"); return; }   // 已 交 卷 → 不 再 扫 题/重 答/重 提 交
     var kind=pageKind();
-    if(!kind){ if((_diagTicks++ % 5)===0) ksnDiag("loop: pageKind=null"); return; }
-    if(!autoGate(kind)){ if((_diagTicks++ % 5)===0) ksnDiag("loop: autoGate("+kind+")=false"); return; }
+    if(!kind){ ksnGate("page_kind_null"); if((_diagTicks++ % 5)===0) ksnDiag("loop: pageKind=null"); return; }
+    ksnPageKindNote(kind);
+    if(!autoGate(kind)){ ksnGate("auto_gate_off",{kind:kind}); if((_diagTicks++ % 5)===0) ksnDiag("loop: autoGate("+kind+")=false"); return; }
     {
       try{
       applyDateOverride();
@@ -2108,6 +2317,7 @@
       // 诊断：把扫到的题数和指纹打出来。
       // 「扫到 0 题」和「扫到题但答案填不进去」是两种完全不同的故障，
       // 之前没有这条日志，两者在 logcat 里长得一模一样。
+      if(qs.length===0) ksnGate("scan_zero",{kind:kind});
       if((_diagTicks++ % 3)===0) ksnDiag("loop: scanned="+qs.length+" len="+(qs[0]?qs[0].stem.length:0)+" type="+(qs[0]?qs[0].type:"-"));
       if(key!=="" && key!==answeredKey){
         answeredKey=key;
@@ -2118,6 +2328,7 @@
           // 自动交 由 submit 开关控
           loadCfg(function(cfg){
             var autoOn=cfg && cfg.auto && cfg.auto.submit===true;   // 自 动 交 卷 默 认 关, 仅 当 用 户 显 式 打 开
+            if(!autoOn) ksnGate("submit_watch");
             if(autoOn && ksnLastAnswerValid){   // 模 型 报 错/未 配 → 不 误 交 坏 卷; 无 提 交 按 钮(非 最 后 一 页) → 不 交, 等 最 后 一 页 的 tick 再 排
               if(findSubmitBtn()) setTimeout(doSubmit, 6000);
             }
@@ -2127,36 +2338,47 @@
       }catch(e){
         // 主循环原来是裸的，任何异常都会被 setInterval 静默吞掉，
         // 表现就是「引擎完全不动作、日志里一条都没有」。这里必须留痕。
+        //
+        // **必须限频**: 这个 catch 在 1.5s 循环里。如果异常是持续性的
+        // (DOM 结构变了 / 某个方法不存在 / 引擎被宿主删了), 不限频就是
+        // 40 条/分 → 2400 条/小时, 正好把日志刷爆 —— 而这恰恰是本任务要避免的。
+        // 做法: 同一个 err 文本 30s 内只记一次; 用 _loopErrSeen 记住上次的内容与时间。
+        try{
+          var _em=(""+(e&&e.message?e.message:e)).slice(0,160);
+          var _now=Date.now();
+          if(_em!==_loopErrMsg || _now-_loopErrAt>30000){
+            _loopErrMsg=_em; _loopErrAt=_now;
+            ksnLog("web","web.err",{n:_diagTicks, err:_em});
+          }
+        }catch(_){}
         ksnDiag("loop EXCEPTION: "+(e&&e.message?e.message:e));
       }
     }
-  },1500);   // 1.5s 主 循 环 (原 3s): 开 页 后 第 一 题 也 快 答; 串 联 已 加 速, 主 循 环 只 做 兜 底 去 重
+  },1500,"main.loop");   // 1.5s 主 循 环 (原 3s): 开 页 后 第 一 题 也 快 答; 串 联 已 加 速, 主 循 环 只 做 兜 底 去 重
 
   // ---------- 自动 交 卷 看 门 狗: 答 完 (ksnLastAnswerValid) 但 主 循 环 那 一 帧 没 找 到 提 交 按 钮
   //              (交 卷 按 钮 常 在 答 完 1~2s 后 才 出 现 于 DOM) → 每 5s 看 一 眼, 按 钮 出 现 即 排 6s 提 交;
   //              带 页 面 校 验 (翻页 后 不 误 交 半 卷), submitAttempted/__ksnSubmitted 去 重 ----------
   var ksnSubmitWatchOn=false;
-  setInterval(function(){
-    try{
-      if(!ksnOn || submitAttempted || window.__ksnSubmitted) return;
-      if(!ksnLastAnswerValid) return;
-      var kind=pageKind(); if(!kind) return;
-      loadCfg(function(cfg){
-        if(!cfg || !cfg.auto || cfg.auto.submit!==true) return;
-        if(!autoGate(kind) || ksnSubmitWatchOn || submitAttempted) return;
-        if(!findSubmitBtn()) return;
-        ksnSubmitWatchOn=true;
-        var k=answeredKey;
-        setTimeout(function(){
-          ksnSubmitWatchOn=false;
-          if(!submitAttempted && !window.__ksnSubmitted && answeredKey===k && findSubmitBtn()){
-            netLog("autosubmit","看门狗: 答完且提交按钮已出现 → 提交");
-            doSubmit();
-          }
-        }, 6000);
-      });
-    }catch(_){}
-  }, 5000);
+  safeInterval(function(){
+    if(!ksnOn || submitAttempted || window.__ksnSubmitted){ ksnGate("submit_watch"); return; }
+    if(!ksnLastAnswerValid){ ksnGate("not_valid"); return; }
+    var kind=pageKind(); if(!kind) return;
+    loadCfg(function(cfg){
+      if(!cfg || !cfg.auto || cfg.auto.submit!==true){ ksnGate("submit_watch"); return; }
+      if(!autoGate(kind) || ksnSubmitWatchOn || submitAttempted) return;
+      if(!findSubmitBtn()) return;
+      ksnSubmitWatchOn=true;
+      var k=answeredKey;
+      setTimeout(function(){
+        ksnSubmitWatchOn=false;
+        if(!submitAttempted && !window.__ksnSubmitted && answeredKey===k && findSubmitBtn()){
+          netLog("autosubmit","看门狗: 答完且提交按钮已出现 → 提交");
+          doSubmit();
+        }
+      }, 6000);
+    });
+  }, 5000, "submit.watch");
 
   // ---------- 交 卷 后 卡 spinner 恢 复 (两 级):
   //   触 发 条 件(答 题 页): ① KSN 交 卷 XHR 成 功 12s 没 到 结 果 页 ② 手 动 点 了 提 交/交 卷/确 认 15s 没 到 结 果 页
@@ -2183,7 +2405,7 @@
       if(pageKind() && /^(提交|交卷|提交答案|保存并提交|完成答题|确认|确定|Submit)$/.test(t.slice(0,6))){ window.__ksnSubmitClickedAt=Date.now(); }
     }catch(_){}
   },true);
-  setInterval(function(){
+  safeInterval(function(){
     if(ksnReloadDone) return;
     var kind=pageKind(); if(!kind) return;
     var txt=(document.body&&document.body.innerText||"");
@@ -2232,71 +2454,76 @@
         try{ location.reload(); }catch(_){}
       } else { ksnReloadDone=true; netLog("recovery","已重载 2 次仍未到结果页, 停手不再重载 (遮罩已解锁, 可手动操作)"); }
     }
-  },3000);
+  },3000,"mask.recover");
 
   // ---------- 健 壮 点 击 (真 实 事 件 序 列 + 父 级 兜 底): 学 习通 按 钮 常 无 inline onclick, 单 一 .click() 点 不 动 ----------
   function ksnRobustClick(el){
     if(!el) return;
+    var ok=0, w=0, h=0;
     try{
       var rc=el.getBoundingClientRect(); var cx=rc.left+rc.width/2, cy=rc.top+rc.height/2;
+      w=Math.round(rc.width||0); h=Math.round(rc.height||0);
       var mo={bubbles:true,cancelable:true,view:window,button:0,clientX:cx,clientY:cy,screenX:cx,screenY:cy,pageX:cx,pageY:cy};
       try{ el.dispatchEvent(new TouchEvent('touchstart', Object.assign({bubbles:true,cancelable:true,touches:[],targetTouches:[],changedTouches:[]},mo)));
            el.dispatchEvent(new TouchEvent('touchend',   Object.assign({bubbles:true,cancelable:true,changedTouches:[]},mo))); }catch(_){}
       el.dispatchEvent(new MouseEvent('mousedown',mo)); el.dispatchEvent(new MouseEvent('mouseup',mo)); el.dispatchEvent(new MouseEvent('click',mo));
+      ok=1;
     }catch(_){}
-    try{ el.click(); }catch(_){}
+    try{ el.click(); ok=1; }catch(_){}
     if(el.parentElement){ try{ el.parentElement.click(); }catch(_){} }
+    // ui.tap 是 D 级（logDebug 默认关）：点击非常频繁，I 级会把日志刷满
+    try{ if(ksnLogDebugOn()) ksnLog("ui","ui.tap",{ok:ok, w:w, h:h}); }catch(_){}
   }
 
   // ---------- 串 联 作 业 (chainWork, 设 置 开 才 走): 一 套 交 完 → 自 动 回 列 表 → 开 下 一 套 未 做 的 → 主 循 环 自 动 答+交, 循 环 到 全 部 做 完 ----------
   var ksnChain={lastSubmitAt:0, pendingListAt:0, clicked:{}};
-  setInterval(function(){
-    try{
-      if(!ksnOn) return;
-      loadCfg(function(cfg){
-        if(!cfg || !(cfg.auto && cfg.auto.chain)) return;
-        var txt=(document.body&&document.body.innerText||"").slice(0,3000);
-        var onResult=/正确答案|已交卷|提交成功|成绩|得分|已完成/.test(txt);
-        // ① 刚 交 完 (结 果 页) → 回 列 表
-        if(onResult && (window.__ksnSubmitted||window.__ksnSubmitClickedAt)){
-          if(Date.now()-ksnChain.lastSubmitAt>10000){
-            ksnChain.lastSubmitAt=Date.now(); ksnChain.pendingListAt=Date.now()+3000;
-            netLog("chain","串联: 作业交完 → 3s 后自动后退回列表");
-            setTimeout(function(){
-              if(BRIDGE&&BRIDGE.ksnBack){ try{ BRIDGE.ksnBack(); }catch(_){} } else { try{ history.back(); }catch(_){} }
-            },3000);
-          }
+  safeInterval(function(){
+    if(!ksnOn) return;
+    loadCfg(function(cfg){
+      if(!cfg || !(cfg.auto && cfg.auto.chain)) return;
+      var txt=(document.body&&document.body.innerText||"").slice(0,3000);
+      var onResult=/正确答案|已交卷|提交成功|成绩|得分|已完成/.test(txt);
+      // ① 刚 交 完 (结 果 页) → 回 列 表
+      if(onResult && (window.__ksnSubmitted||window.__ksnSubmitClickedAt)){
+        if(Date.now()-ksnChain.lastSubmitAt>10000){
+          ksnChain.lastSubmitAt=Date.now(); ksnChain.pendingListAt=Date.now()+3000;
+          netLog("chain","串联: 作业交完 → 3s 后自动后退回列表");
+          setTimeout(function(){
+            if(BRIDGE&&BRIDGE.ksnBack){ try{ BRIDGE.ksnBack(); }catch(_){} } else { try{ history.back(); }catch(_){} }
+          },3000);
+        }
+        return;
+      }
+      // ② 回 到 列 表 页 后 → 找 下 一 套 未 做 的 作 业 点 进 去
+      if(ksnChain.pendingListAt && Date.now()>=ksnChain.pendingListAt && !/doHomeWork|answerQuestion|workdo/i.test(location.href)){
+        ksnChain.pendingListAt=0;
+        var cands=Array.prototype.slice.call(document.querySelectorAll("a,li,div,span,button"));
+        for(var i=0;i<cands.length;i++){ var el=cands[i]; if(!el||el.offsetParent===null) continue;
+          var t=(el.textContent||"").replace(/\s+/g,"");
+          if(t.length>24) continue;
+          // 只 认 「未 做 状 态」 的 作 业 入 口, 已 完 成 的 不 点
+          var doable=/(做\s*作\s*业|去\s*做\s*作\s*业|未\s*做|待\s*做|未\s*提\s*交|未\s*完\s*成|重\s*做|待\s*完\s*成|去\s*答\s*题)/.test(t);
+          if(!doable) continue;
+          var skip=/(已\s*完\s*成|已\s*交\s*卷|已\s*提\s*交|已\s*阅|查\s*看\s*答\s*案|已\s*评)/.test(t);
+          if(skip) continue;
+          var r=el.getBoundingClientRect(); if(r.width<30||r.height<15) continue;
+          var key=t.slice(0,20);
+          if(ksnChain.clicked[key] && Date.now()-ksnChain.clicked[key]<60000) continue;   // 同 一 入 口 60s 内 不 重 点
+          ksnChain.clicked[key]=Date.now();
+          netLog("chain","串联: 点开下一套作业「"+key+"」");
+          ksnLog("work","work.chain.next",{entry:(""+key).slice(0,20)});
+          ksnRobustClick(el);
           return;
         }
-        // ② 回 到 列 表 页 后 → 找 下 一 套 未 做 的 作 业 点 进 去
-        if(ksnChain.pendingListAt && Date.now()>=ksnChain.pendingListAt && !/doHomeWork|answerQuestion|workdo/i.test(location.href)){
-          ksnChain.pendingListAt=0;
-          var cands=Array.prototype.slice.call(document.querySelectorAll("a,li,div,span,button"));
-          for(var i=0;i<cands.length;i++){ var el=cands[i]; if(!el||el.offsetParent===null) continue;
-            var t=(el.textContent||"").replace(/\s+/g,"");
-            if(t.length>24) continue;
-            // 只 认 「未 做 状 态」 的 作 业 入 口, 已 完 成 的 不 点
-            var doable=/(做\s*作\s*业|去\s*做\s*作\s*业|未\s*做|待\s*做|未\s*提\s*交|未\s*完\s*成|重\s*做|待\s*完\s*成|去\s*答\s*题)/.test(t);
-            if(!doable) continue;
-            var skip=/(已\s*完\s*成|已\s*交\s*卷|已\s*提\s*交|已\s*阅|查\s*看\s*答\s*案|已\s*评)/.test(t);
-            if(skip) continue;
-            var r=el.getBoundingClientRect(); if(r.width<30||r.height<15) continue;
-            var key=t.slice(0,20);
-            if(ksnChain.clicked[key] && Date.now()-ksnChain.clicked[key]<60000) continue;   // 同 一 入 口 60s 内 不 重 点
-            ksnChain.clicked[key]=Date.now();
-            netLog("chain","串联: 点开下一套作业「"+key+"」");
-            ksnRobustClick(el);
-            return;
-          }
-          // 列 表 上 没 有 可 做 的 了 → 全 部 做 完
-          if(!ksnChain.allDone){ ksnChain.allDone=1; ksnNotify("作业全部做完","串联模式: 列表无更多未做作业"); netLog("chain","串联: 无更多未做作业 · 结束"); }
-        }
-      });
-    }catch(_){}
-  },4000);
+        // 列 表 上 没 有 可 做 的 了 → 全 部 做 完
+        if(!ksnChain.allDone){ ksnChain.allDone=1; ksnNotify("作业全部做完","串联模式: 列表无更多未做作业"); netLog("chain","串联: 无更多未做作业 · 结束"); ksnLog("work","work.chain.done",{}); }
+      }
+    });
+  },4000,"chain.work");
 
   // ---------- 学习通 作业 单题 翻页器 (Next): 当前 题 已 选中 选项 (主 循环 AI 回填 的) 且 非 最后 一 题 → 点 Next 进 下一 题;
   //              最后 一 题 不 点 Next, 交 主 循环 的 doSubmit 自动 提交 ----------
+  var _pagerLast="";   // work.page.next 的去重键 (cur|ok)，避免 1s tick 刷屏
   function homePagerTick(){
     try{
       if(!ksnOn) return;
@@ -2327,10 +2554,16 @@
           if(/^(下一题|下一页|Next|下一题\s*›)$/.test(tt) && cands[i].offsetParent!==null && cands[i].getBoundingClientRect().width>0){ nextLi=cands[i]; break; }
         }
       }
+      // work.page.next 只 在 **状 态 变 化** 时 记, 不 是 每 个 tick 都 记。
+      // 这个函数由 1s 定 时 器 驱 动; `else` 分 支 在「本 页 已 答 + 非 末 页 + 找 不 到 next 按 钮」
+      // 时 每 秒 都 会 走 到 → 裸 打 就 是 3600 条/小 时, 会 把 web.gate 那 些 有 价 值 的 记 录 淹 掉。
+      // 点 击 行 为 **保 持 原 样, 一 个 字 都 不 动**; 只 是 把 日 志 挪 到 "cur|ok 变 化 时"。
       if(nextLi){ try{ nextLi.click(); window.__ksnNextFrom=String(cur); window.__ksnNextAt=Date.now(); }catch(_){} }
+      var _pgKey=cur+"|"+(nextLi?"1":"0");
+      if(_pgKey!==_pagerLast){ _pagerLast=_pgKey; ksnLog("work","work.page.next",{ok:nextLi?1:0}); }
     }catch(e){}
   }
-  setInterval(homePagerTick, 1000);   // 1s 翻 页 兜 底 (原 2s); 正 常 情 况 ksnChainNext 已 即 时 翻 了, 这 里 只 补 漏
+  safeInterval(homePagerTick, 1000, "home.pager");   // 1s 翻 页 兜 底 (原 2s); 正 常 情 况 ksnChainNext 已 即 时 翻 了, 这 里 只 补 漏
 
   // ---------- 签到 (随地签): 页面内 fetch (带 完整 会话 __cnv), 列 可 签到 PPT 活动 → 逐个 提交 ----------
   var ksnSignRunning=false, ksnSignedSet={}, ksnFaceId="";
@@ -2420,14 +2653,14 @@
     });
   }
   // autoSign: 开 则 定期 补 新 可 签到 活动 (ksnSignedSet 去 重); signNow=1 由 设置 页 「立即 签到」 写, 跑 一 次 就 清
-  setInterval(function(){
+  safeInterval(function(){
     loadCfg(function(cfg){
       if(!cfg) return;
       if(cfg.signUseLockLoc===true && ksnLoc() && isSignPage()) ksnPatchGeolocation();   // 开 关 开 才 注 入 锁 定 坐 标; 关 → 真 实 定 位
       if(cfg.signNow===1||cfg.signNow==="1"){ if(BRIDGE&&BRIDGE.ksnSetSignNow) BRIDGE.ksnSetSignNow(0); ksnSignInNow(); }
       else if(cfg.autoSign){ ksnSignInNow(); }
     });
-  },15000);
+  },15000,"sign.auto");
   (function(){ loadCfg(function(cfg){ if(cfg){ if(cfg.signUseLockLoc===true && ksnLoc() && isSignPage()) ksnPatchGeolocation(); if(cfg.autoSign) ksnSignInNow(); } }); })();
 
   // ---------- 手势 签到: 记 住 图案 → 自动 画 (学 "随地大小签": 画 一 遍 就 知道 怎么 画, 之后 替你 画/完成) ----------
@@ -2474,14 +2707,14 @@
       x++; setTimeout(replay, stepMs);
     })();
   }
-  setInterval(function(){
+  safeInterval(function(){
     loadCfg(function(cfg){
       if(!cfg||!cfg.signGesture) return;
       var pad=ksnFindGesturePad(); if(!pad) return;      // 非 手势 签到 页
       if(BRIDGE&&BRIDGE.ksnGetGesture && BRIDGE.ksnGetGesture()){ ksnReplayGesture(); }
       else { ksnLearnGesture(); }                          // 没 记 住 → 学 你 画 的
     });
-  },4000);
+  },4000,"sign.gesture");
 
   // ---------- 完成 校验 + AI 复查 + 提交 分支 提醒 (全部 做完 再 确认, 降低 错误率) ----------
   var ksnFinishNotified={};
@@ -2493,9 +2726,14 @@
       var txt=batchText(qs);
       function recheckDo(r){
         var ans=tryParseAnswers(r||"");
-        if(ans&&ans.length){ window.__ksnAutoFill(ans); ksnNotify("AI 复查完成", "已重新校验答案 · 修正后再交"); }
+        var hasAns=!!(ans&&ans.length);
+        if(hasAns){ window.__ksnAutoFill(ans); ksnNotify("AI 复查完成", "已重新校验答案 · 修正后再交"); }
         else { ksnNotify("AI 复查", "复查无修正 · 保持原答案"); }
-        dumpToBackend("recheck",{n:qs.length,raw:(r||"").slice(0,200)});
+        // 只 记 `answered`(复 查 有 没 有 拿 到 答 案), **不 打 changed**:
+        // 真 正 的 「有 没 有 改 动」 需 要 比 对 复 查 前 后 的 答 案, 这 里 拿 不 到 旧 值,
+        // 硬 塞 changed=1 会 被 误 读 成 「答 案 被 修 正 了」.
+        ksnLog("exam","exam.recheck",{n:qs.length, answered:hasAns?1:0});
+        if(rawDumpOn()) dumpToBackend("recheck",{n:qs.length,raw:(r||"").slice(0,200)});
       }
       var r=(BRIDGE&&BRIDGE.ksnAnswer)?BRIDGE.ksnAnswer(txt):"";
       if(r && typeof r.then==="function"){ r.then(recheckDo).catch(function(){ recheckDo(""); }); }
@@ -2523,7 +2761,7 @@
       });
     }catch(e){}
   }
-  setInterval(function(){
+  safeInterval(function(){
     if(!ksnOn) return;
     var kind=pageKind(); if(!kind) return;
     var b=document.body?document.body.innerText:"";
@@ -2531,11 +2769,11 @@
     var lastPager=(mm[1]&&mm[1]===mm[2]&&parseInt(mm[1])>0);
     var allDone=/已提交|提交成功|已完成|已交卷/i.test(b);
     if(lastPager || allDone){ ksnFinishWork(kind); }
-  },4000);
+  },4000,"work.finish");
 
   // 截止/开始 时间 提醒: 考试/随堂/作业 页 出现 开始/截止 时间 → 系统 通知 说 清楚
   var ksnDeadlNotified={};
-  setInterval(function(){
+  safeInterval(function(){
     if(!ksnOn) return;
     var kind=pageKind(); if(!kind) return;
     var b=document.body?document.body.innerText:"";
@@ -2553,9 +2791,15 @@
         ksnDeadlNotified[k]=1;
         var label=kind==="exam"?"考试":(kind==="quiz"?"随堂练习":"作业");
         ksnNotify(label+" 时间提醒", label+" · "+dl);
+        // exam.deadline 只记「有没有截止时间 + 有没有过期」，不记时间戳原文。
+        // 文档 §3.2 里这个事件**只在 exam 表**，work 表没有对应的截止事件 →
+        // 作业页不硬套 exam.deadline（否则会出现 work 模块 + exam.* 事件的错配）。
+        if(kind==="exam"){
+          ksnLog("exam","exam.deadline",{has_deadline:(mEnd?1:0), passed:(/已截止|已过期|不能|不允许/i.test(b)?1:0)});
+        }
       }
     }
-  },30000);
+  },30000,"deadline.note");
 
   // ---------- 签到 页 自动 完成: 读 学习通 页面 内部 (签到码/手势 页面 已 知道), 1 秒 点 完 签到+提交, 不 手 输/不 AI 画 ----------
   function ksnCompleteSignPage(){
@@ -2579,10 +2823,10 @@
       }
     }catch(e){}
   }
-  setInterval(function(){
+  safeInterval(function(){
     if(!ksnOn) return;
     loadCfg(function(cfg){ if(cfg&&(cfg.autoSign||cfg.signNow===1||cfg.signNow==="1")) ksnCompleteSignPage(); });
-  },3000);
+  },3000,"sign.page");
 
   // ---------- 签 到 码: 老 师 签 到 后 台 页 面 显 示 的 码 → 捕 获 缓 存 → 学 生 签 到 页 空 输 入 框 自 动 填 + 点 校 验 ----------
   var ksnSignCodeLast="";
@@ -2686,13 +2930,13 @@
     }catch(e){}
   }
   // 3 秒 轮 询: 签 到 码 捕 获/自 动 填 + 补 签 (全 部 页 面, 匹 不 到 就 静 默)
-  setInterval(function(){
+  safeInterval(function(){
     if(!ksnOn) return;
     loadCfg(function(cfg){
       if(!cfg) return;
       ksnSignCodeScan(cfg); ksnSignCodeFromDetail(cfg); ksnMakeupSign(cfg);
     });
-  },3000);
+  },3000,"sign.code");
 
   // 只 在 签到/定位签到 页 才 用 偏移 坐标; 其他 页 (学习通 正常 定位) 用 真 实 GPS
   function isSignPage(){
@@ -2762,11 +3006,11 @@
     focusPatched=true;
     setMsg("focus pinned (切屏脱敏)");
   }
-  setInterval(function(){
+  safeInterval(function(){
     var onExam=/exam|monitor|onlineexam|ChaoxingMonitor|exam-ans/i.test(location.href)||/监考|考试|closeMonitor/.test(document.body&&document.body.innerHTML||"");
     if(onExam){ tryCloseMonitor(); if(focusPinOn()) pinFocus(); hideExamWatch(); }
     hideAbnormalPopups();
-  },500);
+  },500,"exam.anticheat");
 
   // 启动即应用 时间覆盖 + 切屏脱敏 (脱敏 受 面板 切屏脱敏 开关 控)
   (function(){
@@ -2784,10 +3028,30 @@
   var API_WATCH = /exam|test|status|state|list|paper|work|active|mooc2|preview|examcode|reVersion/i;
   var EXPIRE_RE = /已过期|过期|expired|overTime|isOver|"state"\s*:\s*[2-9]|"examState"\s*:\s*[2-9]|"testState"\s*:/i;
   function netLog(kind, url, extra){
-    var rec={kind:kind, url:(url||"").slice(0,200), time:new Date().toISOString()};
-    if(extra) for(var k in extra) rec[k]=extra[k];
-    if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(JSON.stringify(rec)); }catch(e){} }
+    // 这 条 通 道 会 带 响 应 体 预 览 (extra.body / extra.preview 最 长 2000 字),
+    // 必 须 受 logRawDump 控 制。native 侧 KsnInject.ksnDump 现在自己也有一层闸门,
+    // 但 那 是 「依 赖 对 方 兜 底」 的 隐 式 契 约 —— 两 边 任 何 一 侧 改 动 都 会 漏,
+    // 而 且 JS 侧 把 整 段 body JSON.stringify 再 跨 桥 传 一 次 本 身 就 是 白 烧。
+    if(rawDumpOn()){
+      var rec={kind:kind, url:(url||"").slice(0,200), time:new Date().toISOString()};
+      if(extra) for(var k in extra) rec[k]=extra[k];
+      if(BRIDGE && typeof BRIDGE.ksnDump==="function"){ try{ BRIDGE.ksnDump(JSON.stringify(rec)); }catch(e){} }
+    }
     setMsg("NET "+kind+" "+(url||"").slice(0,80));
+    // net.req (文档 §3.2: 模块 net / **D 级** / {method,host,path,code,ms} / 不记 query)
+    //   · 模块名是 net 不是 web; 事件名是 net.req 不是 web.net.req
+    //   · D 级 = logDebug 默认关。这个点每个被监听的请求都会过, 常开会把日志刷爆。
+    //   · extra.body / extra.preview(响应体预览) **一律不往 ksnLog 带** —— 那是响应原文。
+    if(!ksnLogDebugOn()) return;
+    try{
+      var p=_ksnUrlParts(url);
+      var d={method:"", host:p.host.slice(0,80), path:p.path.slice(0,120), code:0, ms:0};
+      if(extra){
+        if(extra.method) d.method=(""+extra.method).slice(0,10);
+        if(extra.status!=null) d.code=extra.status;
+      }
+      ksnLog("net","net.req",d);
+    }catch(_){}
   }
   // hook fetch
   var __fetch=window.fetch;
@@ -2839,14 +3103,18 @@
 
   // ---------- 考试页持续 dump (URL + 页面文本 + 过期状态) → ksnDump → 手机本地 ksn_exam.txt ----------
   // 让 Mac 侧能拉下来分析: 过期判定文案 / 接口 URL / 是否有重开端点
+  // 含整页文本 → 受 logRawDump 控制 (默认关)，关着时一条都不发。
   var examDumpTimer=0;
-  setInterval(function(){
+  safeInterval(function(){
     var onExam=/exam-ans|phone\/look|exam\/test|reVersionTest|examcode|preview/i.test(location.href);
     if(!onExam) return;
+    var expired=/已过期|已截止|not allowed|expired|不允许查看|已交卷|已完成/.test(document.body&&document.body.innerText||"");
+    // 状 态 位 永 远 可 记 (不 含 文 本); 整 页 TEXT 只 在 logRawDump 打 开 时 才 拼 进 去
+    try{ ksnLog("web","web.dump",{expired:expired?1:0, started:(document.querySelector("#startBtn,.start-btn")?"yes":"none")}); }catch(_){}
+    if(!rawDumpOn()) return;
     var body=(document.body&&document.body.innerText||"").slice(0,3000);
-    var expired=/已过期|已截止|not allowed|expired|不允许查看|已交卷|已完成/.test(body);
     if(BRIDGE && typeof BRIDGE.ksnDump==="function"){
-      try{ BRIDGE.ksnDump("==== ksnDump examURL="+location.href+" :: START="+(document.querySelector("#startBtn,.start-btn")?"yes":"none")+" :: EXPIRED="+expired+" :: TEXT:\n"+body); }catch(e){}
+      try{ BRIDGE.ksnDump("==== ksnDump examURL="+ksnHere()+" :: START="+(document.querySelector("#startBtn,.start-btn")?"yes":"none")+" :: EXPIRED="+expired+" :: TEXT:\n"+body); }catch(e){}
     }
-  },4000);
+  },4000,"exam.dump");
 })();

@@ -51,6 +51,15 @@ public class KsnMonitorService extends Service {
     // 4) 前 台 已 稳, 再 用 配 置 里 的 文 案 刷 新 通 知 (读 SharedPreferences 现 在 慢 也 无 所 谓)
     try{ goForeground(richNotification()); }catch(Throwable t){ Log.i(TAG,"fg refresh err "+t); }
     Log.i(TAG,"monitor service started (常驻)");
+    // 服务侧存活记录。事件名用 §3.2 表里的 `proc.start`（文档 :458「onCreate → proc.start（服务侧，{fg_ok}）」），
+    // 用 data 里的 src 与进程级那条（KsnLog.init 发的）区分开，而不是自造一个新事件名。
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("src", "service");
+      d.put("fg_ok", true);
+      d.put("sign_loop", signLooping);
+      KsnLog.mod("proc","proc.start",null,null,d);
+    }catch(Throwable t){}
   }
 
   /** 建 通 知 通 道. API 26 以 下 没 这 概 念, 直 接 返 回. */
@@ -74,9 +83,12 @@ public class KsnMonitorService extends Service {
       startForeground(FGID, n);
     }catch(Throwable t){
       Log.i(TAG,"startForeground err "+t);
+      // 前台化失败会被系统当成 RemoteServiceException 直接杀进程，
+      // 这条必须是 E（且同步落盘），否则「App 自己没了」查不出原因。
+      KsnLog.e("proc","proc.err",t);
       // 最 后 兜 底: 极 简 通 知 再 试 一 次, 宁 可 丑 也 不 能 让 系 统 杀 掉 app
       try{ startForeground(FGID, basicNotification()); }
-      catch(Throwable t2){ Log.i(TAG,"startForeground fallback err "+t2); }
+      catch(Throwable t2){ Log.i(TAG,"startForeground fallback err "+t2); KsnLog.e("proc","proc.err",t2); }
     }
   }
 
@@ -90,14 +102,32 @@ public class KsnMonitorService extends Service {
         try{
           com.ka.ksn.KsnAgnes.Cfg c=com.ka.ksn.KsnAgnes.load(KsnMonitorService.this);
           if(c==null||!c.autoSign) continue;
+          // 这里**不**再单独发 sign.attempt：signAll() 内部开头已经记了一条
+          // （KsnSign.java 的 logSign("sign.attempt")），而后台这条链路就是调 signAll。
+          // 两处都记等于每次签到写两条 attempt，且 data 内容还不一样，读日志时像两个不同事件。
           String r=com.ka.ksn.KsnSign.signAll(KsnMonitorService.this);
           Log.i(TAG,"bg signAll → "+r);
+          try{
+            int[] cnt=parseSignCounts(r);
+            org.json.JSONObject d=new org.json.JSONObject();
+            d.put("method","signAll");
+            d.put("code", signCode(r));
+            d.put("signed", cnt[0]);
+            d.put("err", cnt[1]);
+            d.put("already", cnt[2]);
+            if(cnt[1]>0) KsnLog.mod("sign","sign.fail",null,null,d);
+            else KsnLog.mod("sign","sign.ok",null,null,d);
+          }catch(Throwable t){}
           if(r!=null&&r.startsWith("signed=")){
             int signed=0,err=0;
             try{
               java.util.regex.Matcher m=java.util.regex.Pattern.compile("signed=(\\d+)").matcher(r); if(m.find()) signed=Integer.parseInt(m.group(1));
               m=java.util.regex.Pattern.compile("err=(\\d+)").matcher(r); if(m.find()) err=Integer.parseInt(m.group(1));
-            }catch(Throwable _){}
+            }catch(Throwable _){
+              // ★ 原来这里是空 catch：解析失败时 signed/err 保持 0，
+              //   于是「明明签失败」却被当成「全都已签」静默掉。补一条 W。
+              KsnLog.w("sign","sign.fail","计数解析失败 (summary 长度="+(r==null?0:r.length())+")");
+            }
             if(signed>0){
               com.ka.ksn.KsnNotify.post(KsnMonitorService.this, "KSN 签到完成", "后台自动签到 "+signed+" 项 · "+r);
             } else if(err>0){
@@ -118,13 +148,53 @@ public class KsnMonitorService extends Service {
           // 剩 下 签 不 掉 的 (手 势/滑 块 类 需 要 在 页 面 上 画/滑) → KSN 自 带 签 到 页 自 动 代 画 完 成 (3 分 钟 节 流)
           com.ka.ksn.KsnSign.launchSignPage(KsnMonitorService.this);
           // 签 退 (开 了 就 每 轮 试, signOut 内 部 无 可 签 退 活 动 就 直 接 返 回, 不 刷 屏)
-          if(c.signOut){ try{ Log.i(TAG,"bg signOut → "+com.ka.ksn.KsnSign.signOut(KsnMonitorService.this)); }catch(Throwable so){} }
-        }catch(Throwable t){ Log.i(TAG,"bg signAll err "+t); }
+          if(c.signOut){ try{ Log.i(TAG,"bg signOut → "+com.ka.ksn.KsnSign.signOut(KsnMonitorService.this)); }
+            catch(Throwable so){
+              // ★ 原来这里是空的 catch(Throwable so){}：签退失败完全无声
+              KsnLog.w("sign","sign.fail","signOut: "+so.getClass().getSimpleName());
+            } }
+        }catch(Throwable t){ Log.i(TAG,"bg signAll err "+t); KsnLog.e("sign","sign.fail",t); }
       }
     }});
     signLoopThread.setDaemon(true);
     signLoopThread.start();
     Log.i(TAG,"后台自动签到循环已启 (60s/轮)");
+  }
+
+  /**
+   * 从 signAll 的摘要串里抠 signed/err/already 三个计数。
+   * 摘要形如 {@code "signed=1 already=2 err=0 loc=..."}，解析不出来就全是 0。
+   */
+  private static int[] parseSignCounts(String r){
+    int[] out=new int[]{0,0,0};
+    try{
+      if(r==null) return out;
+      String[] keys={"signed=","err=","already="};
+      for(int i=0;i<keys.length;i++){
+        int p=r.indexOf(keys[i]);
+        if(p<0) continue;
+        int s=p+keys[i].length(), e=s;
+        while(e<r.length() && Character.isDigit(r.charAt(e))) e++;
+        if(e>s) out[i]=Integer.parseInt(r.substring(s,e));
+      }
+    }catch(Throwable t){ /* ignore */ }
+    return out;
+  }
+
+  /**
+   * signAll 的「结论短码」。**整串 summary 不能进日志**：
+   * 它带 loc=（签到坐标），而坐标是能定位到人的信息。
+   */
+  private static String signCode(String r){
+    try{
+      if(r==null) return "null";
+      if(r.startsWith("signed=")) return "signed";
+      if("no-session".equals(r)) return "no_session";
+      if("html-blocked".equals(r)) return "html_blocked";
+      if("no-actives".equals(r)) return "no_actives";
+      if(r.startsWith("err:")) return "err";
+      return "other";
+    }catch(Throwable t){ return "other"; }
   }
   // 挂 机 保 活: 常 驻 服 务 在 跑 → 一 直 持 有 CPU 唤 起 锁 (CPU 不 睡, 后 台 自 动 答 题/签 到 不 停; 12h 封 顶 防 泄 电 死 锁)。
   private void acquireWakeLockIfNeeded(){

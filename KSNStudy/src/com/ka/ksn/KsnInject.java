@@ -48,11 +48,19 @@ public class KsnInject {
       synchronized(sStartedActivities){
         if(!sStartedActivities.add(act)){
           Log.i(TAG,"INJECT start 跳过: 该 Activity 已有注入循环 "+act.getClass().getName());
+          try{ org.json.JSONObject d=new org.json.JSONObject(); d.put("act", act.getClass().getName());
+            KsnLog.mod("web","web.inject.skip",null,null,d); }catch(Throwable t){}
           return;
         }
       }
     }
     Log.i(TAG,"INJECT start ctx="+(ctx==null?"null":ctx.getClass().getName())+" isAct="+(ctx instanceof android.app.Activity));
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("act", ctx==null?"":ctx.getClass().getSimpleName());
+      d.put("has_wv", (ctx instanceof android.app.Activity) && countHttpWebViews((android.app.Activity)ctx)>0);
+      KsnLog.mod("web","web.inject.start",null,null,d);
+    }catch(Throwable t){}
     final Handler h=new Handler(Looper.getMainLooper());
     final boolean isAct = ctx instanceof android.app.Activity;
     // app.js 走 内联 base64 注入 (不 依赖 WebView file-access 设置; <script src=file://> 常 被 宿主 禁用)
@@ -73,16 +81,23 @@ public class KsnInject {
             WebView wv=find(root);
             if(wv!=null){ String u=wv.getUrl();
               if(u!=null && u.startsWith("http")){
-                if(n==0) Log.i(TAG,"INJECT wv found url="+u);
+                if(n==0) Log.i(TAG,"INJECT wv found url="+KsnLog.urlHostPath(u));
+                if(n==0) logWvFound(u, 0);
                 processWebView(wv, ctx, boot, n);
-              } else { if(n<4) Log.i(TAG,"INJECT wv url non-http ="+u); }
-            } else { if(n<4) Log.i(TAG,"INJECT no webview yet (root childCount="+((android.view.ViewGroup)root).getChildCount()+")"); }
+              } else { if(n<4) Log.i(TAG,"INJECT wv url non-http ="+KsnLog.urlHostPath(u)); if(n<4) logWvNone(n, -1, "non_http"); }
+            } else { if(n<4) Log.i(TAG,"INJECT no webview yet (root childCount="+((android.view.ViewGroup)root).getChildCount()+")");
+                     if(n<4) logWvNone(n, ((android.view.ViewGroup)root).getChildCount(), null); }
             hookTitleDoubleTap(root);
             // 每个 tick 都推真实状态（不只是暂停时）。
             // app.js 现在的默认值是「暂停」，靠这里放行；换页/刷新后新 WebView 也是靠它恢复。
             pushPausedToAll(root, !isPaused(root), true);
-          } else { if(n<4) Log.i(TAG,"INJECT root null"); }
-        }catch(Throwable t){ Log.i(TAG,"INJECT err "+t); }
+          } else { if(n<4) Log.i(TAG,"INJECT root null"); if(n<4) logWvNone(n, -1, "root_null"); }
+        }catch(Throwable t){
+          Log.i(TAG,"INJECT err "+t);
+          // 注入循环每 1.5s 一圈，异常可能每圈都抛。**只在第 1 圈和第 40 圈各记一条**，
+          // 避免一个持续性的异常把日志文件刷爆（40 圈 ≈ 1 分钟，足够看出「还在错」）。
+          if(n==0 || n==40) logWebErr(n, t);
+        }
         n++;
         // 不再设 600 次上限：app.js 的 ksnOn 默认是「暂停」，靠这个循环放行。
         // 循环一停就等于把答题一起停了（原来 15 分钟就停，实测暂停态也会一起失效）。
@@ -91,6 +106,79 @@ public class KsnInject {
       }
     };
     h.postDelayed(r,2000);   // 2000ms 首 次
+  }
+
+  // ================= 注入循环的结构化埋点（web.*） =================
+  //
+  // 限频纪律（这几条是本次改造最容易搞砸的地方）：
+  //   · 注入循环 1.5s 一圈 → 这里的每一条都**只在 n<4 或 n==0 时**才可能落地，
+  //     也就是一次注入的生命周期里最多 4 条，不会随循环刷屏。
+  //   · 相对地，PROBE 那条（每 4 tick）改走 bridge.status，另有 10s 硬限频（见 processWebView）。
+
+  /** 池里 http WebView 的个数（只数，不做任何副作用） */
+  private static int countHttpWebViews(android.app.Activity a){
+    try{
+      View d=a.getWindow()!=null?a.getWindow().getDecorView():null;
+      if(d==null) return 0;
+      java.util.List<WebView> all=findAll(d);
+      int k=0;
+      for(int i=0;i<all.size();i++){
+        String u=all.get(i).getUrl();
+        if(u!=null && u.startsWith("http")) k++;
+      }
+      return k;
+    }catch(Throwable t){ return 0; }
+  }
+
+  /** web.wv.found：首次找到 http WebView。URL 只留 host+path（query 里有 uid/rcode）。 */
+  private static void logWvFound(String url, int n){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("n", n);
+      d.put("url", url==null?"":url);
+      KsnLog.mod("web","web.wv.found",null,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /**
+   * web.wv.none：前 4 tick 都没找到可用 WebView。
+   *
+   * @param childCount 根视图子节点数；-1 表示「连根视图都没有/URL 不是 http」这类拿不到计数的情形
+   * @param why        why 只在非标准情形带：null（真的没有）、"non_http"、"root_null"
+   */
+  private static void logWvNone(int n, int childCount, String why){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("n", n);
+      d.put("child_count", childCount);
+      if(why!=null) d.put("why", why);
+      KsnLog.mod("web","web.wv.none",null,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /** web.err：注入循环里抛异常。异常对象走 KsnLog.e，额外带 tick 号便于判断是否持续性故障。 */
+  private static void logWebErr(int n, Throwable t){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("n", n);
+      d.put("err", t==null?"":t.getClass().getSimpleName());
+      KsnLog.mod("web","web.err",null,null,d);
+    }catch(Throwable x){ /* ignore */ }
+  }
+
+  /**
+   * 账号类别位。只回答「像什么」，不回显账号本身。
+   * 为什么需要：手机号登录和学号登录走的是不同风控策略，排障时这个区别有意义。
+   */
+  private static String accKind(String a){
+    try{
+      if(a==null || a.length()==0) return "none";
+      if(a.indexOf('@')>0) return "email";
+      boolean allDigit=true;
+      for(int i=0;i<a.length();i++){ if(!Character.isDigit(a.charAt(i))){ allDigit=false; break; } }
+      if(allDigit) return a.length()==11 ? "phone" : "digits";
+      return "text";
+    }catch(Throwable t){ return "?"; }
   }
   /** 隐蔽 白 开关 (答题/考试 界面 右上 角 一 小 白 点): 点 一下 暂停/恢复 自动 答题. 视觉 尽量 淡 到 不 易 被 发现. */  public static boolean ksnOn=true;
   public static Context appCtx;   // app 级 兜 底 上 下 文 (KsnBridge 的 mCtx 偶 为 null 时 用 它 读 配 置/发 通 知)
@@ -233,7 +321,19 @@ public class KsnInject {
         reloginTried=false; return; }
       if(acc!=null){ acc.setText(c.loginAccount); }
       if(pwd!=null){ pwd.setText(c.loginPassword==null?"":c.loginPassword); }
-      Log.i("KSN","自动重登: 填账号 "+c.loginAccount+" …");
+      // §5.4 泄漏修复：原来这里明文打完整账号，logcat 抓到就是一条可用的登录名。
+      // 现在只留「有没有填」+ 打码后的账号（形如 138****1234），诊断够用、凭据不外泄。
+      Log.i("KSN","自动重登: 填账号 "+(c.loginAccount==null||c.loginAccount.length()==0?"(空)":"已填/长度"+c.loginAccount.length())+" …");
+      try{
+        org.json.JSONObject d=new org.json.JSONObject();
+        // ★ 这里**不能**直接放 account 值。KsnLog.redact() 只匹配手机号/邮箱/长数字，
+        //   像 zhangsan / teacher_li 这种纯字母账号一条规则都不中，会原文落盘。
+        //   改成「长度 + 类别位」，既能区分「填的是手机号还是用户名」，又不留账号本身。
+        d.put("acc_len", c.loginAccount==null?0:c.loginAccount.length());
+        d.put("acc_kind", accKind(c.loginAccount));
+        d.put("has_pwd", c.loginPassword!=null && c.loginPassword.length()>0);
+        KsnLog.mod("page","page.relogin",null,null,d);
+      }catch(Throwable t){}
       if(idB!=0){ android.view.View b=root.findViewById(idB); if(b!=null){ b.setEnabled(true); b.performClick(); Log.i("KSN","自动重登: 点登录"); } }
       // 点 完 后 允 许 下 一 次 被 踢 再 试
       new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable(){ public void run(){ reloginTried=false; } }, 6000);
@@ -299,7 +399,7 @@ public class KsnInject {
     try{
       String u=wv.getUrl();
       if(u==null || !u.startsWith("http")) return;
-      if(n==0) Log.i(TAG,"INJECT wv found url="+u);
+      if(n==0) Log.i(TAG,"INJECT wv found url="+KsnLog.urlHostPath(u));
       try{ wv.getSettings().setJavaScriptEnabled(true); wv.getSettings().setAllowFileAccess(true);
         try{ wv.getSettings().setAllowFileAccessFromFileURLs(true); }catch(Throwable _){}
         try{ wv.getSettings().getClass().getMethod("setAllowUniversalFileAccess", boolean.class).invoke(wv.getSettings(), true); }catch(Throwable _){} }catch(Throwable t){}
@@ -323,6 +423,13 @@ public class KsnInject {
                     wvFinal.addJavascriptInterface(new KsnBridge(ctx), "kaKsnBridge");
                     sJsAttached.add(wvFinal);
                     Log.i(TAG,"JSI 桥缺失 → 重新注册 kaKsnBridge (n="+n+")");
+                    // ★ 限频：这段在 processWebView 里，每 1.5s tick 对池里每个 WebView 都跑。
+                    //   桥一直探不到（本文件 :388 注释描述的那个故障）时，
+                    //   没有门就是 1.5s 一条 → 57600 行/天。用 10s 门，与 bridge.status 同口径。
+                    if((System.currentTimeMillis() - sJsiAttachAt) >= JSI_ATTACH_GAP_MS){
+                      sJsiAttachAt = System.currentTimeMillis();
+                      logJsiAttach(u, n);
+                    }
                   }catch(Throwable t){ Log.i(TAG,"JSI 重注册失败 "+t); }
                 }
               }catch(Throwable t){}
@@ -334,16 +441,118 @@ public class KsnInject {
       // 后 台 挂 机 保 活: 每 tick 强 制 一 次 onResume, 学 习通 退 后 台 时 它 会 把 webview 置 paused (JS 挂 起 → 答 题/签 到 停),
       // 这 里 拉 回 resumed → webview JS 继 续 跑 (配 合 常 驻 服 务 保 进 程 + 唤 起 锁 保 CPU = 后 台 自 动 操 作 不 停)
       try{ wv.onResume(); }catch(Throwable t){}
-      wv.evaluateJavascript(boot,new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String v){ if(n<3) Log.i(TAG,"INJECT boot -> "+v+" "+(u==null?"":u.substring(0,Math.min(40,u.length())))); }});
+      wv.evaluateJavascript(boot,new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String v){ if(n<3) Log.i(TAG,"INJECT boot -> "+v+" "+KsnLog.urlHostPath(u)); }});
       // 每 tick 探一次页面内真实状态。
       // 之前只能靠页面自己调桥打日志，桥一哑就完全看不见；
       // 这里由**原生主动问**，不依赖页面是否愿意上报。
+      //
+      // ★ 限频：原来这里每 4 tick（≈6s）无条件 Log.i 一条 PROBE，一天挂在作业页就是几千行。
+      //   现在探针照发（自愈判定要用它），但**落盘走 bridge.status 且 10s 内最多一条**；
+      //   logcat 那条 Log.i 也一并降频（它同理会把 `adb logcat -s KSN` 刷满）。
       if(n%4==0){
         wv.evaluateJavascript(
           "(function(){try{return 'PROBE bridge='+(typeof window.kaKsnBridge)+' inj='+(window.__KSN_INJ||0)+' bridgeKind='+(window.__ksnBridgeKind||'-');}catch(e){return 'PROBE err '+e;}})()",
-          new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String v){ Log.i(TAG,"PROBE -> "+v); }});
+          new android.webkit.ValueCallback<String>(){ public void onReceiveValue(String v){
+            logBridgeStatus(u, v);
+          }});
       }
     }catch(Throwable t){ Log.i(TAG,"processWebView err "+t); }
+  }
+
+  // ================= bridge.* 埋点 =================
+  //
+  // bridge.status 的 10s 限频：设置页轮询是 1s 一次，PROBE 是 6s 一次，两个源都往这里打。
+  // 用一个静态时间戳做**全进程级**硬限流 —— 无论多少 WebView、多少调用源，
+  // 10s 窗口内只允许一条落地。不加这个门，光 PROBE 就能让日志文件一天涨几十 MB。
+  private static volatile long sBridgeStatusAt = 0L;
+  private static final long BRIDGE_STATUS_GAP_MS = 10000L;
+  /** JSI 重注日志的 10s 门（同样被 1.5s 注入循环驱动，必须有门） */
+  private static volatile long sJsiAttachAt = 0L;
+  private static final long JSI_ATTACH_GAP_MS = 10000L;
+  /** bridge.status 的状态快照：稳态（桥一直好着）不写文件，只在变化时留痕 */
+  private static volatile String sBridgeSnap = "";
+
+  private static void logJsiAttach(String url, int n){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("wv", KsnLog.urlHostPath(url==null?"":url));
+      d.put("n", n);
+      KsnLog.mod("bridge","bridge.jsi.attach",null,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /**
+   * 从 PROBE 的返回串里抠出桥/注入状态。返回串是页面来的**不可信数据**，
+   * 只做模式匹配，绝不原样入日志。
+   *
+   * <p>两级限频（缺一不可）：
+   * <ol>
+   *   <li>10s 时间门 —— 挡住 1.5s 注入循环驱动的 PROBE（每 4 tick 一次）。</li>
+   *   <li><b>状态变化才记</b> —— 桥稳定接上后，{jsi,msg,page,inj,pool} 这些位会长时间完全不变。
+   *       只靠 10s 门的话，光这一个事件就是 6 条/分 = <b>8640 行/天</b>（约 2.2MB），
+   *       挂一天就把单文件 4MB 上限顶掉一半，而 99% 的行内容逐字相同。
+   *       所以再比一次状态快照：没变就不写，只在「桥掉了 / 桥回来了 / 池子变了」时留痕。</li>
+   * </ol>
+   */
+  private static void logBridgeStatus(String url, String probe){
+    try{
+      long now=System.currentTimeMillis();
+      if(now - sBridgeStatusAt < BRIDGE_STATUS_GAP_MS) return;
+      sBridgeStatusAt = now;
+      String s = probe == null ? "" : probe;
+      boolean jsi = s.indexOf("bridge=undefined")<0 && s.indexOf("PROBE err")<0;
+      int pool = countHttpWebViews(curActivity);
+      int msg = sMsgAttached.size();
+      boolean inj = s.indexOf("inj=1")>=0;
+      String page = sPageJsIVisible ? "bridge_on" : "bridge_off";
+      // 状态快照（不含 host_path —— 换页本身不算桥状态变化）
+      String snap = jsi + "|" + pool + "|" + msg + "|" + page + "|" + inj;
+      boolean changed = !snap.equals(sBridgeSnap);
+      sBridgeSnap = snap;
+      // logcat 旁路照旧限到 10s（它不受「变化才记」约束：人盯 logcat 时希望看到心跳）
+      if(s.length()>0) Log.i(TAG,"PROBE -> "+s);
+      if(!changed) return;                 // 稳态：不写文件
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("jsi", jsi);
+      d.put("pool", pool);
+      d.put("http", s.indexOf("PROBE err")<0);
+      d.put("msg", msg);
+      d.put("page", page);
+      d.put("inj", inj);
+      d.put("host_path", KsnLog.urlHostPath(url==null?"":url));
+      KsnLog.mod("bridge","bridge.status",null,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /** bridge.reload：接桥时原地刷新。这是「页面在转圈/被反复刷新」的第一现场，必须留痕。 */
+  private static void logBridgeReload(String url, String why){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("url", url==null?"":url);
+      d.put("why", why==null?"":why);
+      KsnLog.mod("bridge","bridge.reload",null,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /** bridge.msg.no_method：本机 WebView 没有 addWebMessageListener。之前只记一次 I 就永久放弃，必须 W。 */
+  private static void logMsgNoMethod(){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("sdk", android.os.Build.VERSION.SDK_INT);
+      d.put("rom", android.os.Build.MANUFACTURER==null?"":android.os.Build.MANUFACTURER);
+      KsnLog.mod("bridge","bridge.msg.no_method",null,null,d);
+    }catch(Throwable t){ /* ignore */ }
+  }
+
+  /** bridge.msg.attach：二路桥（WebMessageListener）注册成功 / 失败。 */
+  private static void logMsgAttach(int tryN, boolean ok, Throwable err){
+    try{
+      org.json.JSONObject d=new org.json.JSONObject();
+      d.put("try_n", tryN);
+      d.put("ok", ok);
+      if(err!=null) d.put("err", err.getClass().getSimpleName());
+      KsnLog.mod("bridge","bridge.msg.attach",null,null,d);
+    }catch(Throwable t){ /* ignore */ }
   }
   public static class KsnBridge{
     final Context mCtx;
@@ -390,6 +599,16 @@ public class KsnInject {
     public String ksnBridgeStatus(){ try{ return KsnInject.bridgeStatus(); }catch(Throwable t){ return "ERR:"+t; } }
     @JavascriptInterface
     public String ksnRebuildBridge(){ try{ return KsnInject.rebuildBridges(); }catch(Throwable t){ return "ERR:"+t; } }
+    /**
+     * app.js 的结构化上报入口（JSI 这一路）。
+     *
+     * 与 WebMessage 分发表里的 case "log" 是同一件事的两条通道：
+     * 本机往往只有 JSI 一路桥可用（二路要 API26+ 且 ROM 保留 addWebMessageListener），
+     * 所以两路都必须是**幂等、必回、不回显入参**的实现。
+     * 返回 "OK" / "ERR:parse" / "ERR:empty"，JS 侧据此决定要不要退 console。
+     */
+    @JavascriptInterface
+    public String ksnLog(String json){ try{ return KsnLog.jsBridge(json); }catch(Throwable t){ return "ERR"; } }
     @JavascriptInterface
     public String ksnGetGesture(){
       try{ String raw=KsnConfig.load(ctx()); if(raw==null||raw.length()<3) return "";
@@ -410,11 +629,44 @@ public class KsnInject {
       return "ERR";
     }
     // 爬取到后端: app.js 把 题目+答案 JSON 发过来 → 追加写 应用私有目录 ksn_dump.jsonl, 同时 logcat 出 KSN/DUMP
+    //
+    // ★ 这是 §5.4 的泄漏点之一：原来无条件 `Log.i(TAG,"DUMP "+json)`，
+    //   把**整页题目+答案 JSON** 明文写进 logcat，任何能跑 `adb logcat` 的人都能抓到。
+    //   现在：
+    //     1) 默认关（Cfg.logRawDump=false 时直接 return，连 logcat 都不打）；
+    //     2) 打开时也只写**长度**，不写原文；
+    //     3) 结构化记录走 KsnLog 的 web.dump 事件，data 里只有长度，原文进不了日志文件。
+    //   为什么仍保留文件落盘：这是用户自己排障用的原始通道，ksnDumpTail 桥指令还在读它。
+    //
+    // ★ 限频（重要）：app.js 有两处在**高频路径**上调这个桥 ——
+    //     app.js:2242 是心跳（默认 5s 一条）、app.js:959 是 ksnDiag。
+    //   如果 ksnDump 每次都记一条 web.dump，光是挂机心跳就能一天写一万七千行。
+    //   所以这里按「条数 + 时间」双门限流：60s 窗口内最多 1 条。落盘不受影响。
+    private static volatile long sDumpLogAt = 0L;
+    private static final long DUMP_LOG_GAP_MS = 60000L;
     @JavascriptInterface
     public void ksnDump(String json){
       try{
-        Log.i(TAG,"DUMP "+json);
-        Context cc=ctx(); if(cc==null) return;
+        Context cc=ctx();
+        boolean raw=false;
+        try{ com.ka.ksn.KsnAgnes.Cfg c=com.ka.ksn.KsnAgnes.load(cc); raw = c!=null && c.logRawDump; }catch(Throwable t){}
+        int len = json==null ? 0 : json.length();
+        long now=System.currentTimeMillis();
+        boolean logThis = (now - sDumpLogAt) >= DUMP_LOG_GAP_MS;
+        if(logThis){
+          sDumpLogAt = now;
+          try{
+            org.json.JSONObject d=new org.json.JSONObject();
+            d.put("len", len);
+            // ★ 键名不能叫 "raw"：KsnLog 的 K_CONTENT 会把 raw 整键丢弃（连同占位符都没有），
+            //   于是「dump 关着所以没落盘」和「开着但也只有长度」在日志里就分不出来。
+            d.put("raw_on", raw);
+            KsnLog.mod("web","web.dump",null,null,d);
+          }catch(Throwable t){}
+        }
+        if(!raw) return;                       // 默认关：不落盘、不打 logcat
+        if(cc==null) return;
+        if(logThis) Log.i(TAG,"DUMP len="+len);   // logcat 也只留长度且限频（心跳会调这个桥）
         File f=new File(cc.getFilesDir(),"ksn_dump.jsonl");
         BufferedWriter w=new BufferedWriter(new FileWriter(f,true));
         w.write(json.replace("\n"," ")); w.newLine(); w.flush(); w.close();
@@ -682,6 +934,7 @@ public class KsnInject {
         if(last==null || now-last>=3000){        // 3s 限 频: 桥 缺 且 页 面 已 加 载 → 刷 新 重 连, 重 试 到 接 上 为 止
           sBridgeReloadAt.put(wv,now);
           Log.i(TAG,"接桥: 桥缺 → 原地刷新接上 (3s 限频) "+u.substring(0,Math.min(60,u.length())));
+          logBridgeReload(u, "bridge_missing");
           try{ wv.reload(); }catch(Throwable t2){ try{ wv.loadUrl(u); }catch(Throwable _){} }
         }
       }});
@@ -721,6 +974,14 @@ public class KsnInject {
       try{ wv.evaluateJavascript("try{window.__ksnBridgeRebind&&window.__ksnBridgeRebind();}catch(e){}", null); }catch(Throwable t){}
       allowReReload(wv); try{ ensurePageBridge(wv); }catch(Throwable t){}   // 手 动 重 建: 允 许 再 走 一 次 接 桥 刷 新
     }
+    try{
+      org.json.JSONObject bd=new org.json.JSONObject();
+      bd.put("jsi", j>0 ? "ok" : "fail");
+      bd.put("msg", m>0 ? "ok" : "none");
+      bd.put("pg", sPageJsIVisible ? "on" : "off");
+      bd.put("n", wvs.size());
+      KsnLog.mod("bridge","bridge.rebuild",null,null,bd);
+    }catch(Throwable t){}
     return "重建 (全池 "+wvs.size()+" 个 webview, http "+http+"): jsi="+(j>0?"ok":"fail")+" msg="+(m>0?"ok":"(此机无二路, 靠 JSI)")
         +" pg="+(sPageJsIVisible?"桥在":"将自动刷新接桥");
   }
@@ -738,7 +999,7 @@ public class KsnInject {
       for(java.lang.reflect.Method m:wv.getClass().getMethods()){
         if("addWebMessageListener".equals(m.getName()) && m.getParameterTypes().length==4){ addM=m; wlIface=m.getParameterTypes()[3]; break; }
       }
-      if(addM==null){ sMsgNoMethod.add(wv); if(n==0) Log.i(TAG,"attachWebMsg: 无 addWebMessageListener (此机二路桥不可用) → 靠 JSI+三路自救"); return; }
+      if(addM==null){ sMsgNoMethod.add(wv); if(n==0) Log.i(TAG,"attachWebMsg: 无 addWebMessageListener (此机二路桥不可用) → 靠 JSI+三路自救"); if(n==0) logMsgNoMethod(); return; }
       Class<?> cbIface=null;
       for(java.lang.reflect.Method m:wlIface.getMethods()){
         if("onMessage".equals(m.getName()) && m.getParameterTypes().length==3){ cbIface=m.getParameterTypes()[2]; break; }
@@ -772,6 +1033,10 @@ public class KsnInject {
                   case "updlatest": ret=KsnUpdater.updLatestInfo(ctx); break;
                   case "bridge": ret=KsnInject.bridgeStatus(); break;
                   case "rebuild": ret=KsnInject.rebuildBridges(); break;
+                  // app.js 的结构化上报入口（web.gate / web.answer.round 等）。
+                  // 入参是不可信 JSON，KsnLog.jsBridge 内部已做「解析失败静默丢弃 + 键级脱敏」，
+                  // 这里绝不让它把异常回抛到 JS 层（否则答题引擎会停摆）。
+                  case "log":    ret=KsnLog.jsBridge(a); break;
                   default: ret=""; break;
                 }
                 try{
@@ -794,8 +1059,10 @@ public class KsnInject {
       addM.invoke(wv, "ksnmsg", null, false, proxy);
       sMsgAttached.add(wv);
       Log.i(TAG,"ksnmsg 二路桥 "+(n>0?("第 "+(n+1)+" 次重建成功"):"注册成功 (签名探测 · "+wlIface.getName()+")"));
+      logMsgAttach(n+1, true, null);
     }catch(Throwable t){
       Log.i(TAG,"attachWebMsg try#"+(n+1)+" err "+t);
+      logMsgAttach(n+1, false, t);
       // 挂 了 不 放 过: 2s 后 自 动 再 试 (最 多 5 次); 3s 循 环 每 tick 也 会 补 试 → 桥 掉 了 自 己 长 回 来
       if(n<4){
         final int nn=n+1;

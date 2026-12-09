@@ -62,7 +62,13 @@ public class KsnUpdater {
     public static void check(Activity host){
         if(checking||host==null||host.isFinishing()) return;
         try{ String raw=KsnConfig.load(host); JSONObject o=(raw!=null&&raw.length()>2)?new JSONObject(raw):new JSONObject();
-          if(!o.optBoolean("ksn_onboarded",false) && !KSN_FORCE) return;   // 未 完 成 引 导 不 检 更
+          if(!o.optBoolean("ksn_onboarded",false) && !KSN_FORCE){
+            // upd.check：未 onboard 就不查版本。这条必须留，否则「为什么从没弹过更新」
+            // 会被误判成网络问题。
+            try{ JSONObject d=new JSONObject(); d.put("ok",false); d.put("why","not_onboarded");
+              KsnLog.mod("upd","upd.check",null,null,d); }catch(Throwable t){}
+            return;   // 未 完 成 引 导 不 检 更
+          }
           final String lastSeen=o.optString("ksnLastUpdateTag","");
           final String localV=localVersionName(host);
           checking=true;
@@ -83,6 +89,18 @@ public class KsnUpdater {
                   if(r==null) return;
                   if(KSN_FORCE){ showUpdate(host, r, cfg, true); return; }
                   final String tagNorm=r.tag.startsWith("v")?r.tag.substring(1):r.tag;
+                  // 一次 check 的三条出路各留一条：已最新 / 已记过 / 新版可弹。
+                  // 「从没弹过更新」绝大多数就是前两条之一，不记就只能猜。
+                  try{
+                    JSONObject d=new JSONObject();
+                    d.put("tag", r.tag==null?"":r.tag);
+                    d.put("local", localV==null?"":localV);
+                    boolean same = localV.length()>0 && localV.equals(tagNorm);
+                    d.put("same", same);
+                    d.put("seen", r.tag!=null && r.tag.equals(lastSeen));
+                    d.put("first_seen", lastSeen.length()==0);
+                    KsnLog.mod("upd","upd.check",null,null,d);
+                  }catch(Throwable t){}
                   // ① 本 机 已 是 该 版 本 (或 更 高) → 不 弹, 只 同 步 记 住
                   if(localV.length()>0 && localV.equals(tagNorm)){
                     if(!r.tag.equals(lastSeen)) saveTag(host, r.tag);
@@ -113,30 +131,65 @@ public class KsnUpdater {
     private static File updFile=null; private static java.io.RandomAccessFile updRaf=null;
     private static long updTotal=0, updWritten=0; private static String updTag="";
     public static void updBegin(Context ctx, String tag, long totalBytes){
+        // 先清状态：失败时也必须是「没有半成品」的确定状态。
+        // 原来 catch 里只 Log.w，updFile/updRaf 可能停在上一次的旧文件上（或 null），
+        // 紧接着的 updChunk 直接 updRaf.write(...) → NPE 被外层 catch 吞成 "-1"，
+        // 表现就是「下载卡住但日志只有一句 err」。
+        updFile=null;
         try{
             updFile=new File(ctx.getFilesDir(),"ksn_update.apk");
             try{ if(updRaf!=null) updRaf.close(); }catch(Throwable t){}
+            updRaf=null;
             updRaf=new java.io.RandomAccessFile(updFile,"rw"); updRaf.setLength(0);
             updTotal=totalBytes; updWritten=0; updTag=tag==null?"":tag;
             Log.i(TAG,"updBegin "+updTag+" total="+totalBytes+" → "+updFile);
-        }catch(Throwable t){ Log.w(TAG,"updBegin err "+t); }
+            logUpd("updBegin", "web", updTag, totalBytes, true, null);
+        }catch(Throwable t){
+            Log.w(TAG,"updBegin err "+t);
+            updRaf=null;                       // 关键: 别留一个「文件开了但状态不对」的引用给 updChunk
+            KsnLog.e("upd","upd.download",t);  // 补 E: 这里是后续 NPE 的源头，必须是错误级
+            logUpd("updBegin", "web", updTag, totalBytes, false, t);
+        }
+    }
+    /** 分片写入链路 / 下载 / 安装的结构化埋点。全部走 upd.* 事件，data 只留 tag/size/src/ok。 */
+    private static void logUpd(String what, String src, String tag, long size, boolean ok, Throwable err){
+        try{
+            org.json.JSONObject d=new org.json.JSONObject();
+            d.put("tag", tag==null?"":tag);
+            d.put("size", size);
+            d.put("src", src==null?"":src);
+            d.put("ok", ok);
+            d.put("what", what==null?"":what);
+            if(err!=null) d.put("err", err.getClass().getSimpleName());
+            String ev = "updBegin".equals(what) ? "upd.download" : what;
+            KsnLog.mod("upd", ev, null, null, d);
+        }catch(Throwable t){ /* ignore */ }
     }
     /** 写 一 片 base64 (解 码 后 追 加 落 盘). 返 回 已 写 字 节 数. */
     public static long updChunk(Context ctx, String b64Chunk){
         try{
+            if(updRaf==null){
+                // updBegin 失败留下的洞: 明确记一条，别让它变成永久的 "-1" 静默
+                KsnLog.w("upd","upd.download","updChunk 但 updRaf=null (updBegin 未成功)");
+                return -1;
+            }
             byte[] b=android.util.Base64.decode(b64Chunk==null?"":b64Chunk, android.util.Base64.NO_WRAP|android.util.Base64.DEFAULT);
             updRaf.write(b); updWritten+=b.length;
             if((updWritten&0x3FFFFL)==0){ System.gc(); }   // 周 期 释 放, 防 长 时 间 下 载 OOM
             return updWritten;
-        }catch(Throwable t){ Log.w(TAG,"updChunk err "+t); return -1; }
+        }catch(Throwable t){ Log.w(TAG,"updChunk err "+t); KsnLog.e("upd","upd.download",t); return -1; }
     }
     /** 收 尾: 关 文 件 + 校 验 尺 寸 + 跳 安 装 器 (含 未 知 应 源 引 导). 返 回 状 态 文 本. */
     public static String updFinish(final Activity host){
         try{
             if(updRaf!=null){ updRaf.close(); updRaf=null; }
             long len=updFile==null?0:updFile.length();
-            if(len<100_000){ return "校验失败: 文件不完整 ("+(len/1024)+"KB, 需 >100MB) · 请重新下载"; }
+            if(len<100_000){
+                logUpd("upd.download", "web", updTag, len, false, null);
+                return "校验失败: 文件不完整 ("+(len/1024)+"KB, 需 >100MB) · 请重新下载";
+            }
             Log.i(TAG,"updFinish 校验通过 len="+len+" tag="+updTag+" → 跳安装器");
+            logUpd("upd.download", "web", updTag, len, true, null);
             String uri=installUri(host);
             host.runOnUiThread(new Runnable(){ @Override public void run(){
                 try{
@@ -597,12 +650,19 @@ public class KsnUpdater {
                         while((r=is.read(b))>0){ os.write(b,0,r); tot+=r; if(prog!=null) prog.on(tot, total, u); }
                         os.close(); is.close(); c.disconnect();
                         if(prog!=null) prog.on(tot, tot, u);
-                        // 完 整 性: 总 大 小 已 知 就 必 须 下 满, 否 则 中 途 断 流 → 换 源
-                        if(total>0 && tot!=total){ Log.w(TAG,"下载不完整 "+tot+"/"+total+" src#"+si+" → 换源"); continue; }
-                        if(tot>100_000) return null;   // 成 功
+                        // 完整性: 总大小已知就必须下满，否则中途断流 → 换源
+                        if(total>0 && tot!=total){
+                            Log.w(TAG,"下载不完整 "+tot+"/"+total+" src#"+si+" → 换源");
+                            logUpd("upd.download", "src"+si, null, tot, false, null);
+                            continue;
+                        }
+                        if(tot>100_000){
+                            logUpd("upd.download", "src"+si, null, tot, true, null);
+                            return null;   // 成 功
+                        }
                     }
                     c.disconnect();
-                }catch(Throwable t){ Log.w(TAG,"下载 src#"+si+" 断/慢: "+t+" → 换源"); try{ if(c!=null)c.disconnect(); }catch(Throwable x){} }
+                }catch(Throwable t){ Log.w(TAG,"下载 src#"+si+" 断/慢: "+t+" → 换源"); logUpd("upd.download","src"+si,null,0,false,t); try{ if(c!=null)c.disconnect(); }catch(Throwable x){} }
             }
         }
         return "下载失败 (网络不稳, 请稍后重试)";
@@ -621,6 +681,16 @@ public class KsnUpdater {
             }
             return false;
         }catch(Throwable t){ return false; }
+    }
+    /** upd.install：三级降级实际走了哪一级。路径只记 basename，不记 /data/data 全路径。 */
+    private static void logUpdInstall(String tier, boolean ok, long bytes){
+        try{
+            org.json.JSONObject d=new org.json.JSONObject();
+            d.put("src", tier==null?"":tier);
+            d.put("ok", ok);
+            d.put("size", bytes);
+            KsnLog.mod("upd","upd.install",null,null,d);
+        }catch(Throwable t){ /* ignore */ }
     }
     private static String installUri(Context ctx){
         File f=new File(ctx.getFilesDir(),"ksn_update.apk");
@@ -642,10 +712,15 @@ public class KsnUpdater {
             Object uriObj=m.invoke(null, ctx, KsnSettingsActivity.fileProviderAuthority(ctx), share);   // 返 回 android.net.Uri, 不 能 强 转 String
             String uri=(uriObj==null)?"":String.valueOf(uriObj);
             Log.i(TAG,"installUri FileProvider → "+uri);
-            if(uri!=null&&uri.startsWith("content://")) return uri;
+            if(uri!=null&&uri.startsWith("content://")){ logUpdInstall("fileprovider", true, share.length()); return uri; }
         }catch(Throwable t){ Log.w(TAG,"installUri FileProvider 挂: "+t); }
         // 备 选: 手 工 构 造 root-path 的 content URI (跟 FileProvider 一 致, 根 / 下 的 相 对 路 径)
-        try{ return "content://"+KsnSettingsActivity.fileProviderAuthority(ctx)+"/"+share.getAbsolutePath().substring(1); }catch(Throwable t){}
+        try{
+            String u="content://"+KsnSettingsActivity.fileProviderAuthority(ctx)+"/"+share.getAbsolutePath().substring(1);
+            logUpdInstall("content_manual", true, share.length());
+            return u;
+        }catch(Throwable t){}
+        logUpdInstall("file", true, share.length());
         return "file://"+share.getAbsolutePath();
     }
     private static boolean safeHost(String url){

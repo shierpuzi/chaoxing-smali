@@ -26,7 +26,18 @@ public class KsnSignPage extends Activity {
         super.onCreate(b);
         String rcode=getIntent()!=null?getIntent().getStringExtra("rcode"):"";
         final String url=KsnSign.signPageUrl(this, rcode);
-        android.util.Log.i(TAG,"open "+url);
+        // §5.4 泄漏修复：原来打**完整 URL** —— 它长这样
+        //   .../newsign/studentSign?rcode=<签到码>&uid=<学号uid>
+        // 一条 logcat 就能把「签到码 + 学号」一起带走，而这两样正好是替人签到的全部凭据。
+        // 现在只留 host+path（URL 的形状不变，凭据全在 query，被砍掉了）。
+        android.util.Log.i(TAG,"open "+KsnSign.hostPath(url)+" rcode="+KsnSign.mask(rcode));
+        try{
+            JSONObject d=new JSONObject();
+            d.put("url", url);                       // 值过 KsnLog.urlHostPath → host+path
+            d.put("code", KsnSign.mask(rcode));
+            d.put("has_code", rcode!=null && rcode.length()>0);
+            KsnLog.mod("sign","sign.page.open",null,null,d);
+        }catch(Throwable t){}
         LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.WHITE);
         LinearLayout bar=new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -118,11 +129,21 @@ public class KsnSignPage extends Activity {
         @JavascriptInterface public void ksnMsg(String m){ android.util.Log.i(TAG,"js: "+m); setStatus("KSN "+m); }
         @JavascriptInterface public void ksnFail(String reason){
             android.util.Log.i(TAG,"sign fail: "+reason);
+            // sign.fail：reason 只留长度与短码。这段文本来自页面（不可信输入），
+            // 可能把坐标/签到码回显出来，所以不原样进日志文件。
+            try{
+                JSONObject d=new JSONObject();
+                d.put("code", reason==null?"":("len"+reason.length()));
+                d.put("stage", "page_js");
+                KsnLog.mod("sign","sign.fail",null,null,d);
+            }catch(Throwable t){}
             setStatus("签到未成功 · "+reason+" · 若是手势不对, 在 KSN 设置九宫格重画一遍");
             KsnNotify.post(KsnSignPage.this, "KSN 签到未成功", reason+" · 手势类: 到 KSN 设置重画一遍就记住");
         }
         @JavascriptInterface public void ksnDone(){
             if(done) return; done=true;
+            try{ JSONObject d=new JSONObject(); d.put("stage","page_js"); d.put("code","signed");
+                KsnLog.mod("sign","sign.ok",null,null,d); }catch(Throwable t){}
             KsnNotify.post(KsnSignPage.this, "KSN 签到完成", "签到页已自动代画/代签 · 成功");
             finish();
         }

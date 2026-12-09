@@ -124,10 +124,38 @@ public final class KsnApp {
         try {
             app.registerActivityLifecycleCallbacks(new KsnLifecycle());
             Log.i(TAG, "lifecycle registered");
+            try { KsnLog.i("proc", "proc.lifecycle.registered", "lifecycle ok"); }
+            catch (Throwable x) { /* 日志失败不影响注册 */ }
         } catch (Throwable t) {
             synchronized (KsnApp.class) { sLifecycleRegistered = false; }
             Log.e(TAG, "register lifecycle fail: " + t);
+            try { KsnLog.e("proc", "proc.err", t); } catch (Throwable x) { /* ignore */ }
         }
+    }
+
+    /**
+     * 页面分发的结构化记录。
+     *
+     * 为什么 kind 是「分发分支名」而不是 JS 的 pageKind()：
+     * 原生这边能确定的是**这个 Activity 被哪条分发路径接走了**（首页/设置/登录/H5），
+     * 至于 H5 页里到底是考试还是作业，只有 app.js 的 pageKind() 知道 ——
+     * 那一边由 page.kind 事件记录（web 模块）。两个 kind 不混用，免得看日志时对不上。
+     */
+    private static void logPage(String cls, String kind) {
+        try {
+            org.json.JSONObject d = new org.json.JSONObject();
+            d.put("cls", cls == null ? "" : cls);
+            d.put("kind", kind == null ? "" : kind);
+            KsnLog.mod("page", "page.resume", null, null, d);
+        } catch (Throwable t) { /* ignore */ }
+    }
+
+    private static void logPageErr(Throwable t) {
+        try {
+            org.json.JSONObject d = new org.json.JSONObject();
+            d.put("err", t == null ? "" : String.valueOf(t));
+            KsnLog.mod("page", "page.err", null, null, d);
+        } catch (Throwable x) { /* ignore */ }
     }
 
     /** 进程级初始化。幂等，只跑一次。由 KsnBoot.onCreate 调用。 */
@@ -178,18 +206,23 @@ public final class KsnApp {
                 if (KsnInject.appCtx == null) KsnInject.appCtx = a.getApplicationContext();
 
                 // A) 首页/主 Tab：挂液态玻璃底栏 + 启动常驻服务
-                if (isMainTab(cn)) { KsnAttach.attach(a); return; }
+                if (isMainTab(cn)) { logPage(cn, "maintab"); KsnAttach.attach(a); return; }
 
                 // B) 官方设置页：挂 KSN 设置行
-                if (isGeneralSettings(cn)) { KsnAttach.hookSettings(a); return; }
+                if (isGeneralSettings(cn)) { logPage(cn, "settings"); KsnAttach.hookSettings(a); return; }
 
                 // C) 登录页：自动重登（配置开 autoRelogin 才动）
-                if (isLogin(cn)) { KsnInject.reloginPoll(a); return; }
+                if (isLogin(cn)) { logPage(cn, "login"); KsnInject.reloginPoll(a); return; }
 
                 // D) H5 容器（考试/作业/随堂练习/讨论）：注入答题引擎 + 桥
-                if (isWebApp(cn) || hasHttpWebView(a)) { KsnInject.start(a); return; }
+                if (isWebApp(cn) || hasHttpWebView(a)) { logPage(cn, "web"); KsnInject.start(a); return; }
+
+                // 到这儿说明四条分发都没接（既不是主 Tab/设置/登录，也不是 H5 容器）。
+                // 「进考试页却毫无反应」的第一现场就是它：页面进对了、路由没接住。
+                logPage(cn, "none");
             } catch (Throwable t) {
                 Log.w(TAG, "onActivityResumed " + a.getClass().getName() + ": " + t);
+                logPageErr(t);
             }
         }
 
@@ -202,6 +235,11 @@ public final class KsnApp {
             if (a == null) return;
             KsnInject.forget(a);                 // 允许下次重新起注入循环
             if (a == KsnInject.curActivity) KsnInject.curActivity = null;
+            try {
+                org.json.JSONObject d = new org.json.JSONObject();
+                d.put("cls", a.getClass().getName());
+                KsnLog.mod("page", "page.destroy", null, null, d);
+            } catch (Throwable t) { /* ignore */ }
         }
 
         // ---------- 页面识别（宽松匹配，兼容各版本改名） ----------

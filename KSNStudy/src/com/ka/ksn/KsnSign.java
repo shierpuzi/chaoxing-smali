@@ -21,6 +21,49 @@ public class KsnSign {
   /** 地图 选点器 暂存 的 选中 坐标 [lat,lng] (KsnLocPicker JS 桥 回 传) */
   public static volatile double[] lastPicked=null;
 
+  // ================= sign.* 埋点 & 脱敏工具 =================
+  //
+  // 签到这一路的日志泄漏最严重（§5.4 一半集中在这里）：签到码、坐标、地址、
+  // 带 rcode+uid 的完整 URL 全是「能直接冒充学生完成签到」的凭据。
+  // 所以这里定了三条铁律，全类统一：
+  //   1) 签到码只以 **code=** 形式出现，值永远是 mask() 出来的短码；
+  //   2) 坐标/地址一律 "[redacted]"（需要定位就记「有没有」）；
+  //   3) URL 只留 host+path（query 里的 rcode/uid 全部丢掉）。
+
+  /** 签到码打码：只留长度和首尾各 1 位，中间固定 4 个星。够区分「变没变」，不够复现。 */
+  static String mask(String code){
+    try{
+      if(code==null) return "-";
+      String s=code.trim();
+      if(s.length()==0) return "-";
+      if(s.length()<=2) return "**";
+      return s.charAt(0)+"****"+s.charAt(s.length()-1)+"("+s.length()+")";
+    }catch(Throwable t){ return "?"; }
+  }
+
+  /** URL 只留 host+path（砍掉 query：rcode/uid/signCode 都在那儿） */
+  static String hostPath(String url){
+    try{
+      if(url==null||url.length()==0) return "";
+      java.net.URL u=new java.net.URL(url);
+      String h=u.getHost(); String p=u.getPath();
+      return (h==null?"":h)+(p==null?"":p);
+    }catch(Throwable t){ return ""; }
+  }
+
+  /** 坐标串 "lat,lng,addr" → 只回答「有没有」，值不回显 */
+  static String locLabel(String loc){
+    try{
+      if(loc==null||loc.trim().length()==0) return "none";
+      String[] p=loc.split(",");
+      return "set("+(p.length)+")";
+    }catch(Throwable t){ return "set"; }
+  }
+
+  private static void logSign(String event, String op, org.json.JSONObject data){
+    try{ KsnLog.mod("sign", event, op, null, data); }catch(Throwable t){ /* ignore */ }
+  }
+
   /** 锁定 坐标: 存 signLocation + 标记 signLocked=true (签到 永远 用 它 + mockData 绕 距离) */
   public static String saveLockedLocation(Context ctx, double lat, double lng){
     String r=saveLocation(ctx, lat, lng, "锁定");
@@ -47,7 +90,17 @@ public class KsnSign {
     try{
       String raw=KsnConfig.load(ctx); JSONObject o=raw!=null&&raw.length()>2?new JSONObject(raw):new JSONObject();
       o.put("signLocation", String.format(java.util.Locale.US,"%.6f,%.6f,",lat,lng)+(addr==null?"":addr));
-      KsnConfig.save(ctx,o.toString()); Log.i(TAG,"saveLocation "+lat+","+lng+" "+addr);
+      KsnConfig.save(ctx,o.toString());
+      // §5.4 泄漏修复：原来这里打完整 "lat,lng 地址"。坐标+地址 = 能定位到具体的人，
+      // 是本次必须清掉的一类。改成只记「存了 / 有没有地址」。
+      Log.i(TAG,"saveLocation 已存 (addr="+((addr==null||addr.length()==0)?"无":"有")+")");
+      try{
+        JSONObject d=new JSONObject();
+        d.put("set", true);
+        d.put("has_addr", addr!=null && addr.length()>0);
+        d.put("coord", "[redacted]");
+        logSign("sign.location", null, d);
+      }catch(Throwable t){}
       return "ok";
     }catch(Throwable t){ Log.i(TAG,"saveLocation err "+t); return "err:"+t; }
   }
@@ -99,7 +152,25 @@ public class KsnSign {
     String ck=cookieHeader(ctx);
     Log.i(TAG,"listActives cookie len="+(ck==null?-1:ck.length())+" hasUid="+(ck!=null&&ck.contains("_uid"))+" hasCnv="+(ck!=null&&ck.contains("__cnv")));
     String resp=http(ctx,"GET",BASE+"/v2/apis/active/student/activelist?fid=0&showNotStartedActive=0",null,ck);
-    Log.i(TAG,"activelist len="+(resp==null?-1:resp.length())+" body="+(resp==null?"":resp.length()>240?resp.substring(0,240):resp));
+    // §5.4 泄漏修复：原来打响应前 240 字原文。那段 JSON 里有课程名、活动名、
+    // 老师姓名、签到码 —— 全是学生隐私。改成只记长度 + 能数出来的活动条数。
+    int cnt=-1;
+    try{
+      if(resp!=null && resp.length()>0 && !resp.trim().startsWith("<")){
+        JSONObject root=new JSONObject(resp);
+        JSONArray recs=root.optJSONArray("records");
+        if(recs==null) recs=root.optJSONArray("list");
+        if(recs==null){ JSONObject d=root.optJSONObject("data"); if(d!=null){ recs=d.optJSONArray("records"); if(recs==null) recs=d.optJSONArray("list"); } }
+        if(recs!=null) cnt=recs.length();
+      }
+    }catch(Throwable t){}
+    Log.i(TAG,"activelist len="+(resp==null?-1:resp.length())+" count="+cnt);
+    try{
+      JSONObject d=new JSONObject();
+      d.put("len", resp==null?-1:resp.length());
+      d.put("count", cnt);
+      logSign("sign.list", null, d);
+    }catch(Throwable t){}
     return resp==null?"":resp;
   }
 
@@ -139,7 +210,20 @@ public class KsnSign {
     if(mock) form.append("&mockData=").append(urlenc("{\"strategy\":0,\"probability\":-1}"));
     String url=BASE+"/pptSign/stuSignajax?&clientip=&appType=15&ifTiJiao=1&vpProbability=-1&vpStrategy=";
     String resp=http(ctx,"POST",url,form.toString(),ck);
-    Log.i(TAG,"sign active="+activePrimaryId+" code="+(code==null||code.length()==0?"-":code)+" mock="+mock+" loc="+(loc==null||loc.length()==0?"none":loc.split(",")[0])+" resp="+(resp==null?"null":resp.length()));
+    // §5.4 泄漏修复：原来 "code="+明文签到码 + "loc="+纬度。
+    // 签到码是**一次性凭据**（拿到就能替学生签到），坐标能定位到人 —— 两者都不许明文进日志。
+    Log.i(TAG,"sign active="+activePrimaryId+" code="+mask(code)+" mock="+mock+" loc="+locLabel(loc)+" resp="+(resp==null?"null":resp.length()));
+    try{
+      JSONObject d=new JSONObject();
+      d.put("apid", activePrimaryId);
+      d.put("code", mask(code));
+      d.put("has_code", code!=null && code.length()>0);
+      d.put("mock", mock);
+      d.put("loc", locLabel(loc));
+      d.put("resp_len", resp==null?-1:resp.length());
+      d.put("ok", resp!=null && resp.toLowerCase().contains("success"));
+      logSign("sign.submit", null, d);
+    }catch(Throwable t){}
     return resp==null?"":resp;
   }
   /** 旧 签 名 兼 容 封 装 */
@@ -187,7 +271,15 @@ public class KsnSign {
         in.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
         lastPageLaunch=now;
         ctx.startActivity(in);
-        Log.i(TAG,"launchSignPage apid="+apid+" rcode="+(code==null||code.length()==0?"-":code));
+        // §5.4 泄漏修复：原来打 rcode 明文。rcode 就是签到码本体。
+        Log.i(TAG,"launchSignPage apid="+apid+" rcode="+mask(code));
+        try{
+          JSONObject d=new JSONObject();
+          d.put("apid", apid);
+          d.put("code", mask(code));
+          d.put("has_code", code!=null && code.length()>0);
+          logSign("sign.page.open", null, d);
+        }catch(Throwable t){}
         return true;
       }
       return false;
@@ -217,7 +309,15 @@ public class KsnSign {
       String raw=KsnConfig.load(ctx); JSONObject o=raw!=null&&raw.length()>2?new JSONObject(raw):new JSONObject();
       o.put("ksnSignCode", code); o.put("ksnSignCodeAt", String.valueOf(System.currentTimeMillis()/1000L));
       o.put("ksnSignCodeSrc", src==null?"":src);
-      KsnConfig.save(ctx, o.toString()); Log.i(TAG,"cacheSignCode '"+code+"' src="+src);
+      KsnConfig.save(ctx, o.toString());
+      // §5.4 泄漏修复：原来打 '明文签到码'。改成打码 + 长度，能看出「码变了没」就够。
+      Log.i(TAG,"cacheSignCode "+mask(code)+" src="+(src==null?"":src));
+      try{
+        JSONObject d=new JSONObject();
+        d.put("code", mask(code));
+        d.put("src", src==null?"":src);
+        logSign("sign.code.cache", null, d);
+      }catch(Throwable t){}
     }catch(Throwable t){ Log.i(TAG,"cacheSignCode err "+t); }
   }
   /** 读 缓 存 签 到 码; 空 串 = 没 有 */
@@ -256,7 +356,7 @@ public class KsnSign {
         String c=o.optString("signCode","");
         if(c.length()>=1){
           String old=loadSignCode(ctx);
-          cacheSignCode(ctx, c, "api-signDetail"); Log.i(TAG,"signDetail apid="+activePrimaryId+" → 签到码 '"+c+"'");
+          cacheSignCode(ctx, c, "api-signDetail"); Log.i(TAG,"signDetail apid="+activePrimaryId+" → 签到码 "+mask(c));
           if(!c.equals(old)){
             // 码 变 了 (老 师 每 次 重 设) → 弹 通 知, 通 知 里 就 写 这 个 码 (挂 后 台 也 收 到, 灵 活 不 阻 塞)
             try{ com.ka.ksn.KsnNotify.post(ctx, "KSN 签到码", "当前签到码: "+c+" · 后台已自动用它签到"); }catch(Throwable t){}
@@ -319,12 +419,25 @@ public class KsnSign {
     boolean useLock=KsnAgnes.load(ctx).signUseLockLoc;   // 开 关: 定 位 签 到 走 不 走 KSN 锁 定 坐 标
     if(!useLock) loc="";
     boolean mock=useLock;
-    Log.i(TAG,"signAll: useLockLoc="+useLock+" 坐标 '"+(loc.length()>0?loc:"(真实定位, 不注入)")+"' · mock=" + mock);
+    Log.i(TAG,"signAll: useLockLoc="+useLock+" 坐标 "+(loc.length()>0?"已锁定(值不落日志)":"(真实定位, 不注入)")+" · mock=" + mock);
+    try{
+      JSONObject d=new JSONObject();
+      d.put("useLockLoc", useLock);
+      d.put("loc", locLabel(loc));      // 只回答「有没有」，值不回显
+      d.put("mock", mock);
+      logSign("sign.attempt", null, d);
+    }catch(Throwable t){}
     String ck=cookieHeader(ctx);
     if(ck.length()==0){ Log.i(TAG,"signAll: 无会话 cookie (未登录学习通?)"); return "no-session"; }
     String listResp=listActives(ctx);
     if(listResp==null || listResp.length()==0 || listResp.trim().startsWith("<")){
-      Log.i(TAG,"signAll: 活动列表接口返回非 JSON (前 80: "+(listResp==null?"null":listResp.substring(0,Math.min(80,listResp.length())))+") → 会话失效/登录态不足/风控拦");
+      // 风控/会话失效时会回一段 HTML 登录页。原来贴前 80 字，里面可能有 uid/手机号，
+      // 现在只记长度和「看着像 HTML」这个判断。
+      boolean html = listResp!=null && listResp.trim().startsWith("<");
+      Log.i(TAG,"signAll: 活动列表接口返回非 JSON (len="+(listResp==null?-1:listResp.length())+" html="+html+") → 会话失效/登录态不足/风控拦");
+      try{ JSONObject d=new JSONObject(); d.put("code","html_blocked"); d.put("len", listResp==null?-1:listResp.length());
+        // ★ 键名不能叫 "html"：KsnLog 的 K_CONTENT 会把 html 整键丢弃，这个布尔位就白记了
+        d.put("looks_html", html); logSign("sign.fail", null, d); }catch(Throwable t){}
       return "html-blocked";
     }
     int signed=0, already=0, err=0;
@@ -354,10 +467,17 @@ public class KsnSign {
         String low=resp==null?"":resp.toLowerCase();
         if(low.contains("\"success\"")||low.contains("success")&&!low.contains("fail")){ signed++; }
         else if(low.contains("已签到")||low.contains("signed")){ already++; }
-        else { err++; Log.i(TAG,"sign apid="+apid+" resp="+resp.length()); }
-      }
-      String s="signed="+signed+" already="+already+" err="+err+" loc="+(loc==null?"none":loc.split(",")[0]);
+        else { err++; Log.i(TAG,"sign apid="+apid+" resp="+resp.length()); }      }
+      String s="signed="+signed+" already="+already+" err="+err+" loc="+(loc==null?"none":"set");
       Log.i(TAG,"signAll "+s);
+      try{
+        JSONObject d=new JSONObject();
+        d.put("signed", signed);
+        d.put("already", already);
+        d.put("err", err);
+        d.put("code","signed");
+        logSign(err>0 ? "sign.fail" : "sign.ok", null, d);
+      }catch(Throwable t){}
       return s;
     }catch(Throwable t){ Log.i(TAG,"signAll err "+t); return "err:"+t; }
   }

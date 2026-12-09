@@ -1,6 +1,8 @@
 package com.ka.ksn;
 
+import android.content.ClipData;
 import android.content.Context;
+import android.content.Intent;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -10,6 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.RandomAccessFile;
 import java.lang.reflect.Method;
@@ -26,6 +29,7 @@ import java.util.TimeZone;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipOutputStream;
 
 /**
  * KSN 结构化日志内核（JSONL + 轮转 + 崩溃链 + 存活标记 + 脱敏 + 诊断包）。
@@ -508,6 +512,8 @@ public final class KsnLog {
                 if (q >= 0) u = u.substring(0, q);
                 int h = u.indexOf('#');
                 if (h >= 0) u = u.substring(0, h);
+                // 再砍 userinfo（scheme://user:pass@host 这种自建网关的常见写法）
+                u = stripUserInfo(u);
                 return redact(clip(u, MSG_CAP));
             }
             StringBuilder sb = new StringBuilder(host);
@@ -515,6 +521,26 @@ public final class KsnLog {
             return redact(clip(sb.toString(), MSG_CAP));
         } catch (Throwable t) {
             return "[url]";
+        }
+    }
+
+    /**
+     * 去掉 URL 里的 userinfo（{@code scheme://user:pass@host} → {@code scheme://host}）。
+     * 只在解析不出 host 的兜底分支里用；正常分支走 {@link Uri#getHost()}，本来就不含 userinfo。
+     */
+    private static String stripUserInfo(String u) {
+        if (u == null) return "";
+        try {
+            int sep = u.indexOf("://");
+            if (sep < 0) return u;
+            int at = u.indexOf('@', sep + 3);
+            if (at < 0) return u;
+            int slash = u.indexOf('/', sep + 3);
+            // @ 必须出现在第一个路径分隔符之前，否则它属于 path 而不是 userinfo
+            if (slash >= 0 && at > slash) return u;
+            return u.substring(0, sep + 3) + u.substring(at + 1);
+        } catch (Throwable t) {
+            return u;
         }
     }
 
@@ -1757,17 +1783,902 @@ public final class KsnLog {
         }
     }
 
+    // ================================================================ 诊断包导出
+
+    /** 导出目录：日志目录下的 export/ */
+    static final String EXPORT_SUB = "export";
+    /** 诊断包未压缩总量上限 8MB（超了按「最新优先」保留） */
+    static final long EXPORT_TOTAL_CAP = 8L * MB;
+    /** 包内单个日志文件上限 4MB（从尾部截，保证留最近记录） */
+    static final long EXPORT_FILE_CAP = 4L * MB;
+    /** export/ 只留最近 3 个 zip */
+    static final int EXPORT_KEEP = 3;
+    /** 给 manifest/environment/config/user_description 四个小文件预留的字节数 */
+    static final long EXPORT_META_RESERVE = 64L * 1024;
+
+    /** URI 三级降级的实际级别：1 = androidx FileProvider，2 = 手工拼 content://，3 = file:// */
+    public static final int URI_FILEPROVIDER = 1;
+    public static final int URI_MANUAL = 2;
+    public static final int URI_FILE = 3;
+    private static volatile int sLastUriLevel = 0;
+
+    /** 上一次分享实际走的 URI 级别（设置页/验收脚本可据此判断降级结果） */
+    public static int lastUriLevel() {
+        return sLastUriLevel;
+    }
+
+    /** 打包字段说明，随包带一份，省得收到包的人来问每个字段什么意思 */
+    static final String SCHEMA_MD =
+            "# KSN 日志字段说明 (schema " + SCHEMA + ")\n"
+          + "\n"
+          + "每行一条 JSONL，一个对象。字段：\n"
+          + "\n"
+          + "- ts：本地时间 ISO-8601，带时区偏移\n"
+          + "- up_ms：进程已运行毫秒数（不含深睡），对齐时间线用\n"
+          + "- pid / tid：进程号 / 线程名\n"
+          + "- session：本次进程的会话号，同一进程内所有行相同\n"
+          + "- ver / vc：宿主 versionName / versionCode\n"
+          + "- level：D 调试 / I 信息 / W 告警 / E 错误 / F 致命\n"
+          + "- module：模块名，如 web / exam / tiku / model / sign / log\n"
+          + "- event：点分事件名，如 web.gate\n"
+          + "- op：操作号，同一道题的跨模块日志共用一个\n"
+          + "- msg：人类可读短消息（已脱敏，上限 512 字）\n"
+          + "- data：结构化数据（已做键级脱敏；题干/选项/答案整键丢弃）\n"
+          + "- err：异常对象（type / msg / stack，堆栈最多 64 行）\n"
+          + "\n"
+          + "包内布局：\n"
+          + "\n"
+          + "- manifest.json：报告号、版本、会话、创建时间、截断标记与文件清单\n"
+          + "- environment.json：系统/机型/ABI/语言/包名版本/屏幕/内存\n"
+          + "- config.redacted.json：用户配置，卡密已打码、密码与密钥已置 [redacted]\n"
+          + "- user_description.txt：用户自述的三段（做了什么 / 原本期待 / 实际出现）\n"
+          + "- logs/current.jsonl：当前会话日志\n"
+          + "- logs/current.warn.log：当前会话的 W 及以上\n"
+          + "- logs/previous-tail.jsonl：上一次会话的尾部\n"
+          + "- crashes/crash.json：最近一次未捕获异常的记录（没有就不带）\n"
+          + "- crashes/breadcrumbs.jsonl：崩溃前最后 200 条 I 及以上\n"
+          + "\n"
+          + "有界规则：未压缩总量不超过 8MB，单文件最多留最新 4MB（从尾部截）；\n"
+          + "任何源文件读失败会在包内留 <名字>.FAILED.txt 并写明原因，不影响打包。\n";
+
     /**
      * 导出诊断包。
      *
-     * <p><b>本轮只留壳</b>：真正的实现（临时目录 → 拷日志 → 写 manifest/environment/
-     * config.redacted/user_description → ZipOutputStream → 分享 URI 三级降级）
-     * 由 task-8 补齐。先留壳是为了让 task-5 的接线与验收不被导出逻辑拖住。
+     * <p>流程（3-适配方案.md §7.1）：
+     * <ol>
+     *   <li>把队列里攒的日志落盘，包内才看得见「刚才发生的事」；</li>
+     *   <li>建临时目录 {@code getCacheDir()/ksn-export-<ts>-<id>/}；</li>
+     *   <li>拷日志（单文件最多留最新 4MB，从尾部截，切点对齐换行）；</li>
+     *   <li>写 manifest.json / environment.json / config.redacted.json / user_description.txt；</li>
+     *   <li>有崩溃产物就拷 crashes/（crash.json + breadcrumbs.jsonl）；</li>
+     *   <li>ZipOutputStream 打包到 {@code logs/export/diagnostic-<ts>-<id>.zip}；</li>
+     *   <li>清临时目录，修剪 export/ 只留最近 3 个，返回 zip 绝对路径。</li>
+     * </ol>
      *
-     * @return 成功时返回 zip 的绝对路径；本轮固定返回 "ERR:not implemented"
+     * <p>不打包：人脸照、ksn_update.apk、lg.dex、数据库、截图 —— 这里只按名字挑固定几个
+     * 日志/元数据文件，其余文件天然进不了包。
+     *
+     * @return 成功返回 zip 的绝对路径；失败返回 {@code "ERR:<原因>"}，绝不抛异常
      */
     public static String exportBundle(Context ctx, String what, String expect, String actual) {
-        // TODO(task-8): 实现完整导出流程（见 3-适配方案.md §7.1-§7.4）
-        return "ERR:not implemented";
+        if (ctx == null) return "ERR:无 context";
+        File tmp = null;
+        try {
+            Context c = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            File logs = logDir(c);
+            if (logs == null) return "ERR:日志目录不可用";
+            // 队列里可能还攒着几百毫秒内的行，先落盘；失败也不影响后面
+            try { flushLocked(false); } catch (Throwable t) { /* ignore */ }
+            try { drainQueue(); } catch (Throwable t) { /* ignore */ }
+
+            long now = System.currentTimeMillis();
+            String stamp = fmtTime(now, "yyyyMMdd-HHmmss");
+            String id = hexId();
+            if (stamp == null) stamp = "00000000-000000";
+
+            File cache = c.getCacheDir();
+            if (cache == null) return "ERR:缓存目录不可用";
+            tmp = new File(cache, "ksn-export-" + stamp + "-" + id);
+            File logsOut = new File(tmp, "logs");
+            File crashOut = new File(tmp, "crashes");
+            if (!logsOut.isDirectory() && !logsOut.mkdirs()) return "ERR:临时目录建不出来";
+
+            long[] dropped = new long[] { 0L };
+            boolean[] anyTrunc = new boolean[] { false };
+            List<String> cutNames = new ArrayList<String>();
+
+            // ---- 1) 拷日志：当前 / warn / 上次 tail（单文件 4MB 上限，从尾部截） ----
+            File cur = sCur != null && sCur.isFile() ? sCur : newest(logs, ".log", ".warn.log");
+            File warn = sWarn != null && sWarn.isFile() ? sWarn : newest(logs, ".warn.log", null);
+            File prev = new File(new File(logs, "prev"), "previous-tail.jsonl");
+
+            copyInto(cur, new File(logsOut, "current.jsonl"), EXPORT_FILE_CAP,
+                    dropped, anyTrunc, cutNames, "current.jsonl");
+            copyInto(warn, new File(logsOut, "current.warn.log"), EXPORT_FILE_CAP,
+                    dropped, anyTrunc, cutNames, "current.warn.log");
+            copyInto(prev, new File(logsOut, "previous-tail.jsonl"), EXPORT_FILE_CAP,
+                    dropped, anyTrunc, cutNames, "previous-tail.jsonl");
+            try { writeTextFile(new File(logsOut, "SCHEMA.md"), SCHEMA_MD); }
+            catch (Throwable t) { /* 说明文件丢了不影响日志本体 */ }
+            // TEMP-PROBE: 三个日志源的选取结果（哪个文件、多大、是否为空）
+            Log.i(TAG, "TEMP-PROBE step1 logs src cur=" + (cur == null ? "null" : cur.getName() + "/" + cur.length())
+                    + " warn=" + (warn == null ? "null" : warn.getName() + "/" + warn.length())
+                    + " prev=" + (prev.isFile() ? "yes/" + prev.length() : "no")
+                    + " tmp=" + tmp.getAbsolutePath());
+
+            // ---- 2) 崩溃产物（有才带） ----
+            File crashMarker = new File(logs, F_CRASH);
+            boolean hasCrash = false;
+            if (crashMarker.isFile()) {
+                String raw = readSmall(crashMarker, 32 * 1024);
+                if (raw != null && raw.length() > 0) {
+                    JSONObject co;
+                    try { co = new JSONObject(raw); }
+                    catch (Throwable t) { co = new JSONObject(); co.put("_raw", clip(redact(raw), MSG_CAP)); }
+                    if (crashOut.mkdirs() || crashOut.isDirectory()) {
+                        try { writeTextFile(new File(crashOut, "crash.json"), co.toString(2)); hasCrash = true; }
+                        catch (Throwable t) { /* ignore */ }
+                    }
+                }
+            }
+            try {
+                JSONArray bc = breadcrumbs();
+                if (bc != null && bc.length() > 0) {
+                    if (crashOut.isDirectory() || crashOut.mkdirs()) {
+                        StringBuilder sb = new StringBuilder();
+                        for (int i = 0; i < bc.length(); i++) {
+                            sb.append(bc.optString(i, "")).append('\n');
+                        }
+                        writeTextFile(new File(crashOut, "breadcrumbs.jsonl"), sb.toString());
+                        hasCrash = true;
+                    }
+                }
+            } catch (Throwable t) { /* ignore */ }
+            if (!hasCrash) { try { deleteTree(crashOut); } catch (Throwable t) {} }
+
+            // ---- 3) 有界：总量超 8MB 时按「最新优先」丢 ----
+            long budget = EXPORT_TOTAL_CAP - EXPORT_META_RESERVE;
+            long total = dirSize(tmp);
+            if (total > budget) {
+                anyTrunc[0] = true;
+                // 顺序就是「从最旧到最新」：上次 tail → warn → 当前
+                File[] order = new File[] {
+                        new File(logsOut, "previous-tail.jsonl"),
+                        new File(logsOut, "current.warn.log"),
+                        new File(logsOut, "current.jsonl")
+                };
+                for (int i = 0; i < order.length && total > budget; i++) {
+                    File f = order[i];
+                    if (f == null || !f.isFile()) continue;
+                    long len = f.length();
+                    long keep = budget - (total - len);
+                    if (keep >= len) continue;
+                    if (keep <= 0) {
+                        if (f.delete()) { total -= len; dropped[0] += len; }
+                        continue;
+                    }
+                    if (shrinkTailTo(f, keep, dropped)) {
+                        anyTrunc[0] = true;
+                        total = dirSize(tmp);
+                    }
+                }
+            }
+
+            // ---- 4) 四个元数据文件 ----
+            String configRedacted;
+            try { configRedacted = redactConfig(readConfigRaw(c)).toString(2); }
+            catch (Throwable t) { configRedacted = "{\"_error\":\"" + clip(redact(String.valueOf(t.getMessage())), 200) + "\"}"; }
+            try { writeTextFile(new File(tmp, "config.redacted.json"), configRedacted); }
+            catch (Throwable t) { /* ignore */ }
+
+            try { writeTextFile(new File(tmp, "environment.json"), buildEnvironment(c).toString(2)); }
+            catch (Throwable t) { /* ignore */ }
+
+            try { writeTextFile(new File(tmp, "user_description.txt"), buildUserDesc(what, expect, actual)); }
+            catch(Throwable t) { /* ignore */ }
+            // TEMP-PROBE: 脱敏后的关键字段（不含任何原文；验收时对照 config.redacted.json 看是否一致）
+            try {
+                JSONObject cf = new JSONObject(configRedacted);
+                StringBuilder cb = new StringBuilder();
+                java.util.Iterator<?> it = cf.keys();
+                while (it.hasNext()) {
+                    String k = String.valueOf(it.next());
+                    String lk = k.toLowerCase(Locale.US);
+                    if (lk.indexOf("key") >= 0 || lk.indexOf("password") >= 0
+                            || lk.indexOf("token") >= 0 || lk.indexOf("secret") >= 0) {
+                        if (cb.length() > 0) cb.append(", ");
+                        cb.append(k).append('=').append(cf.opt(k));
+                    }
+                }
+                Log.i(TAG, "TEMP-PROBE step4 config.redacted 凭据字段: " + cb);
+            } catch (Throwable t) {
+                Log.i(TAG, "TEMP-PROBE step4 config parse fail: " + t);
+            }
+
+            // ---- 5) 打包 ----
+            File exportDir = new File(logs, EXPORT_SUB);
+            if (!exportDir.isDirectory() && !exportDir.mkdirs()) return "ERR:导出目录建不出来";
+            File zip = new File(exportDir, "diagnostic-" + stamp + "-" + id + ".zip");
+            try { if (zip.exists()) zip.delete(); } catch (Throwable t) {}
+            // TEMP-PROBE: 打包前临时目录里的条目（zip 布局就是这些的相对路径）
+            try {
+                List<File> pl = new ArrayList<File>();
+                collectFiles(tmp, "", pl);
+                StringBuilder pb = new StringBuilder();
+                for (int i = 0; i < pl.size(); i++) {
+                    if (i > 0) pb.append(", ");
+                    pb.append(relName(tmp, pl.get(i))).append('(').append(pl.get(i).length()).append(')');
+                }
+                Log.i(TAG, "TEMP-PROBE step5 pre-zip files: " + pb);
+            } catch (Throwable t) { /* ignore */ }
+            if (!zipDir(tmp, zip, cutNames, dropped, anyTrunc)) {
+                try { if (zip.exists()) zip.delete(); } catch (Throwable t) {}
+                return "ERR:打包失败";
+            }
+            // TEMP-PROBE: zip 落了没有、多大、截断情况
+            Log.i(TAG, "TEMP-PROBE step5 zip=" + zip.getAbsolutePath()
+                    + " exists=" + zip.isFile() + " bytes=" + zip.length()
+                    + " truncated=" + anyTrunc[0] + " dropped=" + dropped[0]
+                    + " cut=" + cutNames);
+
+            // ---- 6) 清理临时目录 + 修剪 export/ ----
+            try { deleteTree(tmp); } catch (Throwable t) { /* ignore */ }
+            tmp = null;
+            try { pruneExport(exportDir); } catch (Throwable t) { /* ignore */ }
+
+            try {
+                JSONObject o = new JSONObject();
+                o.put("zip", zip.getName());
+                o.put("bytes", zip.length());
+                o.put("truncated", anyTrunc[0]);
+                o.put("dropped_bytes", dropped[0]);
+                i("log", "log.export", zip.getName() + " " + zip.length() + "B truncated="
+                        + anyTrunc[0] + " dropped=" + dropped[0]);
+            } catch (Throwable t) { /* ignore */ }
+
+            return zip.getAbsolutePath();
+        } catch (Throwable t) {
+            try { if (tmp != null) deleteTree(tmp); } catch (Throwable x) { /* ignore */ }
+            return "ERR:" + clip(redact(String.valueOf(t)), 200);
+        }
+    }
+
+    /**
+     * 分享诊断包（§7.4）：ACTION_SEND + EXTRA_STREAM + setClipData + 读权限 + createChooser。
+     *
+     * <p>URI 走三级降级，与 {@code KsnUpdater.installUri} 同一套做法：
+     * <ol>
+     *   <li>先拷一份到 {@code getExternalFilesDir(null)} —— 厂商标安装器/微信对
+     *       {@code /data/data} 下的 {@code content://} 常读不到（KsnUpdater.java:627 踩过）；</li>
+     *   <li>反射 androidx.core.content.FileProvider + 宿主已有 authority（不新增 provider）；</li>
+     *   <li>反射失败就手工拼 {@code content://<authority>/<绝对路径去首斜杠>}；</li>
+     *   <li>再失败退 {@code file://}（会抛 FileUriExposedException，但至少留个明确的异常）。</li>
+     * </ol>
+     *
+     * @return {@code "OK:<级别说明>"} 或 {@code "ERR:<原因>"}
+     */
+    public static String shareBundle(Context ctx, String zipPath) {
+        if (ctx == null) return "ERR:无 context";
+        if (zipPath == null || zipPath.length() == 0) return "ERR:没有诊断包路径";
+        try {
+            File zip = new File(zipPath);
+            if (!zip.isFile()) return "ERR:诊断包不存在";
+
+            // 1) 先拷到外部私有目录：厂商 ROM 的分享目标读 /data/data 常失败
+            File share = zip;
+            try {
+                File ed = ctx.getExternalFilesDir(null);
+                if (ed != null && (ed.isDirectory() || ed.mkdirs())) {
+                    File ex = new File(ed, zip.getName());
+                    if (copyFile(zip, ex) && ex.length() == zip.length()) share = ex;
+                }
+            } catch (Throwable t) { Log.i(TAG, "share: 外部拷贝失败 " + t); }
+            // TEMP-PROBE: 验收时要看出「分享用的是外部副本还是 /data/data 原件」
+            Log.i(TAG, "TEMP-PROBE share-file=" + share.getAbsolutePath()
+                    + " external=" + (share != zip) + " len=" + share.length());
+
+            String auth = providerAuthority(ctx);
+            Uri u = null;
+            int level = URI_FILE;
+            try {
+                Class<?> fc = Class.forName("androidx.core.content.FileProvider");
+                Method m = fc.getMethod("getUriForFile", Context.class, String.class, File.class);
+                Object obj = m.invoke(null, ctx, auth, share);
+                if (obj instanceof Uri) { u = (Uri) obj; level = URI_FILEPROVIDER; }
+            } catch (Throwable t) {
+                // TEMP-PROBE: 这一行出现就说明第 1 级（FileProvider 反射）挂了，会降到第 2 级
+                Log.i(TAG, "TEMP-PROBE level1-failed=" + t);
+            }
+            if (u == null) {
+                try {
+                    u = Uri.parse("content://" + auth + "/" + share.getAbsolutePath().substring(1));
+                    if (u != null) level = URI_MANUAL;
+                } catch (Throwable t) { u = null; }
+            }
+            if (u == null) { u = Uri.fromFile(share); level = URI_FILE; }
+            sLastUriLevel = level;
+            // TEMP-PROBE: 三级降级的最终判定，验收时以这一行为准
+            Log.i(TAG, "TEMP-PROBE uri-level=" + level + " (" + uriLevelText(level) + ") uri=" + u);
+            // 外部目录里的副本也要修剪：否则每导一次就多一个 ≤8MB 的文件，永不回收
+            try { pruneExport(share.getParentFile()); } catch (Throwable t) { /* ignore */ }
+
+            Intent i = new Intent(Intent.ACTION_SEND);
+            i.setType("application/zip");
+            i.putExtra(Intent.EXTRA_STREAM, u);
+            i.putExtra(Intent.EXTRA_SUBJECT, "KSN 诊断包 " + zip.getName());
+            // setClipData 必须：部分 ROM 只认 ClipData 里带的 URI，否则拒读
+            try {
+                ClipData cd = ClipData.newRawUri("ksn-diag", u);
+                i.setClipData(cd);
+            } catch (Throwable t) { Log.i(TAG, "share: setClipData 失败 " + t); }
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            boolean isAct = (ctx instanceof android.app.Activity);
+            if (!isAct) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            Intent chooser = Intent.createChooser(i, "发送诊断包");
+            if (!isAct) chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(chooser);
+
+            try { i("log", "log.export.share", "uri_level=" + level + " " + uriLevelText(level)); }
+            catch (Throwable t) { /* ignore */ }
+            return "OK:" + uriLevelText(level);
+        } catch (Throwable t) {
+            return "ERR:" + clip(redact(String.valueOf(t)), 200);
+        }
+    }
+
+    /** URI 降级级别的中文说明，给 Toast 与日志用 */
+    public static String uriLevelText(int level) {
+        if (level == URI_FILEPROVIDER) return "FileProvider 直读";
+        if (level == URI_MANUAL) return "手工 content:// 兜底";
+        if (level == URI_FILE) return "file:// 兜底";
+        return "未分享";
+    }
+
+    /**
+     * 清空日志目录里的 *.log（保留 .running 存活标记）。
+     * 删完立刻重开文件句柄 —— 否则继续往已 unlink 的 inode 里写，用户会以为「日志没恢复」。
+     *
+     * @return 删掉的文件数
+     */
+    public static int clearLogs(Context ctx) {
+        int n = 0;
+        try {
+            File d = logDir(ctx);
+            if (d == null) return 0;
+            File[] fs = d.listFiles();
+            if (fs != null) {
+                for (int i = 0; i < fs.length; i++) {
+                    File f = fs[i];
+                    if (f == null || !f.isFile()) continue;
+                    String nm = f.getName();
+                    if (F_RUNNING.equals(nm)) continue;          // 存活标记必须留
+                    if (nm.indexOf(".log") < 0) continue;
+                    try { if (f.delete()) n++; } catch (Throwable t) { /* ignore */ }
+                }
+            }
+            synchronized (sIoLock) { closeIoLocked(); }
+            try { if (sDir != null) openToday(); } catch (Throwable t) { /* ignore */ }
+        } catch (Throwable t) {
+            Log.i(TAG, "clearLogs: " + t);
+        }
+        return n;
+    }
+
+    // ---- 导出用私有工具（全部自带 try/catch，绝不外抛） ----
+
+    /** 用宿主的 authority 推导逻辑：反射 KsnSettingsActivity.fileProviderAuthority（不新增 provider） */
+    private static String providerAuthority(Context ctx) {
+        try {
+            Class<?> c = Class.forName("com.ka.ksn.KsnSettingsActivity");
+            Method m = c.getDeclaredMethod("fileProviderAuthority", Context.class);
+            m.setAccessible(true);
+            Object v = m.invoke(null, ctx);
+            if (v instanceof String && ((String) v).length() > 0) {
+                // TEMP-PROBE: 验收时确认 authority 来源是「反射 KsnSettingsActivity」
+                Log.i(TAG, "TEMP-PROBE authority=reflect:" + v);
+                return (String) v;
+            }
+        } catch (Throwable t) {
+            // TEMP-PROBE: 反射失败会落到按包名推导
+            Log.i(TAG, "TEMP-PROBE authority=reflect-failed:" + t);
+        }
+        try {
+            String p = ctx.getPackageName();
+            if (p != null && p.length() > 0) {
+                Log.i(TAG, "TEMP-PROBE authority=pkgname:" + p + ".appFileProvider");
+                return p + ".appFileProvider";
+            }
+        } catch (Throwable t) { /* ignore */ }
+        return "com.chaoxing.mobile.appFileProvider";
+    }
+
+    private static String fmtTime(long ms, String pat) {
+        try {
+            return new SimpleDateFormat(pat, Locale.US).format(new Date(ms));
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 4 位十六进制报告号 */
+    private static String hexId() {
+        try {
+            int v = new Random().nextInt(0x10000);
+            String s = Integer.toHexString(v);
+            while (s.length() < 4) s = "0" + s;
+            return s.substring(s.length() - 4);
+        } catch (Throwable t) {
+            return "0000";
+        }
+    }
+
+    /** 目录里最新的匹配文件（suffix 必填，exclude 可空） */
+    private static File newest(File dir, String suffix, String exclude) {
+        try {
+            File[] fs = dir.listFiles();
+            if (fs == null) return null;
+            File best = null;
+            for (int i = 0; i < fs.length; i++) {
+                File f = fs[i];
+                if (f == null || !f.isFile()) continue;
+                String n = f.getName();
+                if (suffix != null && !n.endsWith(suffix)) continue;
+                if (exclude != null && n.endsWith(exclude)) continue;
+                if (best == null || f.lastModified() > best.lastModified()) best = f;
+            }
+            return best;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** 拷一个源文件到包内，超 cap 从尾部截；读失败留 .FAILED.txt（缺文件只留空占位） */
+    private static void copyInto(File src, File dst, long cap, long[] dropped,
+                                 boolean[] anyTrunc, List<String> cutNames, String label) {
+        if (src == null || !src.isFile()) {
+            // 源不存在 ≠ 读失败：新装机器本来就没有上一次会话的 tail。
+            // 留一个空文件保住 §7.2 的布局，让收包的人一眼看出「这一项这次是空的」。
+            try { writeTextFile(dst, ""); } catch (Throwable t) { /* ignore */ }
+            return;
+        }
+        String[] fail = new String[1];
+        if (copyTailFile(src, dst, cap, dropped, fail)) {
+            try {
+                if (dst.length() < src.length()) {
+                    anyTrunc[0] = true;
+                    if (cutNames != null) cutNames.add(label);
+                }
+            } catch (Throwable t) { /* ignore */ }
+        } else {
+            // §7.3 要求「写明原因」，所以把真实异常一起落进 .FAILED.txt
+            String why = (fail[0] != null && fail[0].length() > 0) ? fail[0] : "未知原因";
+            try {
+                writeTextFile(new File(dst.getParentFile(), label + ".FAILED.txt"),
+                        "源文件: " + src.getAbsolutePath() + "\n"
+                      + "大小: " + src.length() + " 字节\n"
+                      + "失败原因: " + clip(redact(why), 500) + "\n"
+                      + "（其余内容不受影响，见同目录其它日志文件）\n");
+            } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
+    /**
+     * 从尾部拷 src 到 dst，最多 cap 字节。
+     * 截断点对齐到换行（保证不切坏 JSONL 行，也天然躲开 UTF-8 多字节被切开）。
+     *
+     * @param dropped 累加被丢掉的字节数（可为 null）
+     */
+    private static boolean copyTailFile(File src, File dst, long cap, long[] dropped) {
+        return copyTailFile(src, dst, cap, dropped, null);
+    }
+
+    /**
+     * @param failReason 出参（可为 null）：失败时写入一条人类可读的原因，
+     *                   供调用方落 {@code <name>.FAILED.txt}（§7.3 要求「写明原因」）
+     */
+    private static boolean copyTailFile(File src, File dst, long cap, long[] dropped,
+                                        String[] failReason) {
+        RandomAccessFile raf = null;
+        FileOutputStream out = null;
+        try {
+            long len = src.length();
+            long skip = len > cap ? len - cap : 0;
+            raf = new RandomAccessFile(src, "r");
+            long pos = skip;
+            if (skip > 0) {
+                // 从截断点往后找第一个换行：JSONL 一行可能上千字节，扫 64KB 足够
+                raf.seek(skip);
+                long scanned = 0;
+                int b;
+                while (scanned < 65536 && (b = raf.read()) >= 0) {
+                    scanned++;
+                    if (b == '\n') { pos = skip + scanned; break; }
+                }
+                if (pos == skip) {
+                    // 整段 64KB 内没有换行（超长单行）：退化成按 UTF-8 首字节对齐。
+                    // 从 skip 处往后扫过所有「续字节」(10xxxxxx)，停在第一个前导字节上。
+                    // 注意 pos 必须停在**前导字节**处（不能多 +1），否则会把前导字节丢掉、
+                    // 只留一串续字节 —— 那样切出来的就是非法 UTF-8。
+                    raf.seek(skip);
+                    long aligned = 0;
+                    while ((b = raf.read()) >= 0) {
+                        if ((b & 0xC0) != 0x80) break;   // 前导字节：停在这
+                        aligned++;
+                    }
+                    pos = skip + aligned;
+                }
+            }
+            if (dropped != null) dropped[0] += pos;
+            raf.seek(pos);
+            out = new FileOutputStream(dst);
+            byte[] buf = new byte[64 * 1024];
+            int r;
+            while ((r = raf.read(buf)) > 0) out.write(buf, 0, r);
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            Log.i(TAG, "copyTail " + src + ": " + t);
+            if (failReason != null && failReason.length > 0) failReason[0] = String.valueOf(t);
+            return false;
+        } finally {
+            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
+            try { if (raf != null) raf.close(); } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
+    /** 把一个包内文件从头部再削掉一部分，只留最新 keep 字节 */
+    private static boolean shrinkTailTo(File f, long keep, long[] dropped) {
+        File cut = null;
+        try {
+            long len = f.length();
+            if (keep >= len) return true;
+            cut = new File(f.getParentFile(), f.getName() + ".cut");
+            if (!copyTailFile(f, cut, keep, dropped)) return false;
+            if (!f.delete()) return false;
+            return cut.renameTo(f);
+        } catch (Throwable t) {
+            Log.i(TAG, "shrinkTail " + f + ": " + t);
+            return false;
+        } finally {
+            try { if (cut != null && cut.exists()) cut.delete(); } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
+    /** 目录（递归）总字节数 */
+    private static long dirSize(File d) {
+        long n = 0;
+        try {
+            if (d == null) return 0;
+            if (d.isFile()) return d.length();
+            File[] fs = d.listFiles();
+            if (fs == null) return 0;
+            for (int i = 0; i < fs.length; i++) {
+                if (fs[i] == null) continue;
+                n += fs[i].isDirectory() ? dirSize(fs[i]) : fs[i].length();
+            }
+        } catch (Throwable t) { /* ignore */ }
+        return n;
+    }
+
+    /** 写文本文件（覆盖，UTF-8） */
+    private static void writeTextFile(File f, String s) {
+        FileOutputStream out = null;
+        try {
+            if (s == null) s = "";
+            out = new FileOutputStream(f, false);
+            out.write(s.getBytes("UTF-8"));
+            out.flush();
+        } catch (Throwable t) {
+            Log.i(TAG, "writeText " + f + ": " + t);
+        } finally {
+            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
+    /** 整文件拷贝 */
+    private static boolean copyFile(File src, File dst) {
+        FileInputStream in = null;
+        FileOutputStream out = null;
+        try {
+            in = new FileInputStream(src);
+            out = new FileOutputStream(dst, false);
+            byte[] buf = new byte[64 * 1024];
+            int r;
+            while ((r = in.read(buf)) > 0) out.write(buf, 0, r);
+            out.flush();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            try { if (in != null) in.close(); } catch (Throwable t) { /* ignore */ }
+            try { if (out != null) out.close(); } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
+    /** 递归删目录（只用于导出临时目录） */
+    private static void deleteTree(File f) {
+        try {
+            if (f == null || !f.exists()) return;
+            if (f.isDirectory()) {
+                File[] fs = f.listFiles();
+                if (fs != null) for (int i = 0; i < fs.length; i++) deleteTree(fs[i]);
+            }
+            f.delete();
+        } catch (Throwable t) { /* ignore */ }
+    }
+
+    /** 目录 → zip。manifest 最后写，好把最终文件清单与截断标记一起放进去。 */
+    private static boolean zipDir(File dir, File zip, List<String> cutNames,
+                                  long[] dropped, boolean[] anyTrunc) {
+        ZipOutputStream zos = null;
+        try {
+            // 先算 manifest：这时 logs/ 与 crashes/ 已经定稿
+            JSONArray files = new JSONArray();
+            List<File> all = new ArrayList<File>();
+            collectFiles(dir, "", all);
+            for (int i = 0; i < all.size(); i++) {
+                File f = all.get(i);
+                String rel = relName(dir, f);
+                if ("manifest.json".equals(rel)) continue;
+                JSONObject e = new JSONObject();
+                try {
+                    e.put("name", rel);
+                    e.put("size", f.length());
+                    if (cutNames != null && cutNames.contains(baseName(rel))) e.put("truncated", true);
+                } catch (Throwable t) { /* ignore */ }
+                files.put(e);
+            }
+            JSONObject mf = new JSONObject();
+            try {
+                mf.put("report_id", zip.getName());
+                mf.put("schema", SCHEMA);
+                mf.put("ver", sVer);
+                mf.put("vc", sVc);
+                mf.put("session", sSession);
+                mf.put("created", tsOf(System.currentTimeMillis()));
+                mf.put("truncated", anyTrunc != null && anyTrunc[0]);
+                mf.put("dropped_bytes", dropped == null ? 0L : dropped[0]);
+                mf.put("files", files);
+            } catch (Throwable t) { /* ignore */ }
+            writeTextFile(new File(dir, "manifest.json"), mf.toString(2));
+
+            // 再收一遍（把刚写的 manifest.json 也算进来）
+            all.clear();
+            collectFiles(dir, "", all);
+
+            zos = new ZipOutputStream(new java.io.BufferedOutputStream(
+                    new FileOutputStream(zip, false), 64 * 1024));
+            byte[] buf = new byte[64 * 1024];
+            for (int i = 0; i < all.size(); i++) {
+                File f = all.get(i);
+                String rel = relName(dir, f);
+                if (rel.length() == 0) continue;
+                FileInputStream in = null;
+                try {
+                    zos.putNextEntry(new java.util.zip.ZipEntry(rel));
+                    in = new FileInputStream(f);
+                    int r;
+                    while ((r = in.read(buf)) > 0) zos.write(buf, 0, r);
+                    zos.closeEntry();
+                } catch (Throwable t) {
+                    Log.i(TAG, "zip entry " + rel + ": " + t);
+                } finally {
+                    try { if (in != null) in.close(); } catch (Throwable t) { /* ignore */ }
+                }
+            }
+            zos.finish();
+            zos.flush();
+            return true;
+        } catch (Throwable t) {
+            Log.i(TAG, "zipDir: " + t);
+            return false;
+        } finally {
+            try { if (zos != null) zos.close(); } catch (Throwable t) { /* ignore */ }
+        }
+    }
+
+    private static void collectFiles(File dir, String prefix, List<File> out) {
+        try {
+            File[] fs = dir.listFiles();
+            if (fs == null) return;
+            for (int i = 0; i < fs.length; i++) {
+                File f = fs[i];
+                if (f == null) continue;
+                if (f.isDirectory()) collectFiles(f, prefix + f.getName() + "/", out);
+                else out.add(f);
+            }
+        } catch (Throwable t) { /* ignore */ }
+    }
+
+    /** 相对 zip 根的路径（用正斜杠，zip 规范要求） */
+    private static String relName(File root, File f) {
+        try {
+            String r = root.getAbsolutePath();
+            String a = f.getAbsolutePath();
+            if (a.startsWith(r)) {
+                a = a.substring(r.length());
+                while (a.startsWith("/") || a.startsWith("\\")) a = a.substring(1);
+            }
+            return a.replace('\\', '/');
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static String baseName(String rel) {
+        if (rel == null) return "";
+        int i = Math.max(rel.lastIndexOf('/'), rel.lastIndexOf('\\'));
+        return i >= 0 ? rel.substring(i + 1) : rel;
+    }
+
+    /**
+     * 一个目录里只留最近 {@link #EXPORT_KEEP} 个 <b>诊断包</b>（按 mtime 新的留）。
+     *
+     * <p>两处复用：{@code logs/export/} 和分享用的外部私有目录（那里还可能躺着
+     * {@code ksn_update.apk} 之类的无关文件）。所以**只认 {@code diagnostic-*.zip}** ——
+     * 不能按裸 {@code .zip} 匹配，否则会顺手删掉别人的文件。
+     */
+    private static void pruneExport(File dir) {
+        try {
+            if (dir == null || !dir.isDirectory()) return;
+            File[] fs = dir.listFiles();
+            if (fs == null || fs.length <= EXPORT_KEEP) return;
+            List<File> zips = new ArrayList<File>();
+            for (int i = 0; i < fs.length; i++) {
+                File f = fs[i];
+                if (f == null || !f.isFile()) continue;
+                String n = f.getName();
+                if (n.startsWith("diagnostic-") && n.endsWith(".zip")) zips.add(f);
+            }
+            if (zips.size() <= EXPORT_KEEP) return;
+            Collections.sort(zips, new Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    long x = a.lastModified(), y = b.lastModified();
+                    return x < y ? 1 : (x > y ? -1 : 0);   // 新的在前
+                }
+            });
+            for (int i = EXPORT_KEEP; i < zips.size(); i++) {
+                try { zips.get(i).delete(); } catch (Throwable t) { /* ignore */ }
+            }
+        } catch (Throwable t) {
+            Log.i(TAG, "pruneExport: " + t);
+        }
+    }
+
+    /** 读 ksn_user.json 原文（不引 KsnConfig，保持本类可单文件编译） */
+    private static String readConfigRaw(Context c) {
+        try {
+            File f = new File(c.getFilesDir(), "ksn_user.json");
+            if (!f.isFile()) return "";
+            String s = readSmall(f, 256 * 1024);
+            return s == null ? "" : s;
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /**
+     * 配置脱敏：先过 {@link #redactData(JSONObject)}（卡密打码、内容键丢弃、url 只留 host+path），
+     * 再补一道导出专用的键级规则 —— 名字里带 password/secret/token/key 的一律置 [redacted]。
+     * 后者是为了兜住 tikuFreeKey / loginPassword 这种「不是标准键名但确实是凭据」的字段。
+     *
+     * <p><b>URL 类字段单独走 {@link #urlHostPath}</b>：{@code endpoint} / {@code tikuEndpoint}
+     * 是「填到 /v1 的基址」，键名里没有 key/token/password，会被当成普通文本原样带出去；
+     * 而用户完全可能在基址后面挂 {@code ?token=...}（自建网关常见）。这类字段只留
+     * host + path，query 一律砍掉 —— 与 {@code redactData} 里对 {@code url} 的处理保持一致。
+     */
+    private static JSONObject redactConfig(String raw) {
+        JSONObject out = new JSONObject();
+        if (raw == null || raw.trim().length() == 0) return out;
+        JSONObject src;
+        try {
+            src = new JSONObject(raw);
+        } catch (Throwable t) {
+            // 解析失败（多半是 KsnConfig.save() 写到一半被 SIGKILL —— 正是「崩了来导包」的场景）
+            // **绝不能**退化成「整份过 redact 当文本」：redact 的 9 条正则全是 sk-/hex/邮箱/手机号
+            // 这类模式，对 "tikuKeys":"AAAABBBB..." 一条都不命中，卡密/密码会原文进包。
+            // 所以这里只留「有过这份配置、大概多长」这两个无信息量的提示，正文一概不带。
+            try {
+                out.put("_parse_error", true);
+                out.put("_raw_len", raw.length());
+            } catch (Throwable x) { /* ignore */ }
+            return out;
+        }
+        JSONObject rd = redactData(src);
+        try {
+            java.util.Iterator<?> it = rd.keys();
+            while (it.hasNext()) {
+                Object ko = it.next();
+                if (!(ko instanceof String)) continue;
+                String k = (String) ko;
+                String lk = k.toLowerCase(Locale.US);
+                try {
+                    if (isKeyPoolKey(lk)) {
+                        // 卡密池：已由 redactData 逐张 maskKey，保留打码后的样子（用户要能看出填了几张）
+                        out.put(k, maskKeyList(rd.optString(k, "")));
+                    } else if (lk.contains("password") || lk.contains("secret")
+                            || lk.contains("token") || lk.contains("cookie")
+                            || lk.contains("key")) {
+                        // 用 contains 而不是 endsWith：老配置里的 TIKUHAI_KEYS 是复数（"keys"），
+                        // endsWith("key") 漏它；而 KsnAgnes.load() 至今仍把 TIKUHAI_KEYS 当 tikuKeys
+                        // 的 fallback 读（KsnAgnes.java:104），漏掉就是卡密池明文进包。
+                        out.put(k, "[redacted]");
+                    } else if (lk.contains("url") || lk.contains("endpoint") || lk.contains("uri")
+                            || lk.contains("host")) {
+                        // 见上面的注释：endpoint 这类「基址」字段必须砍 query
+                        out.put(k, urlHostPath(rd.optString(k, "")));
+                    } else {
+                        out.put(k, rd.opt(k));
+                    }
+                } catch (Throwable t) { /* 单个键出错不影响其它键 */ }
+            }
+        } catch (Throwable t) { /* ignore */ }
+        return out;
+    }
+
+    /**
+     * 是不是「卡密池」键名。命中就按 {@link #maskKeyList} 逐张打码（而不是整体 [redacted]）——
+     * 保留张数对排障有用（「用户填了 3 张但全废了」和「用户一张没填」是完全不同的问题）。
+     *
+     * <p>必须覆盖老键名 {@code TIKUHAI_KEYS}：{@code KsnAgnes.load()} 至今把它当
+     * {@code tikuKeys} 的 fallback 读，老用户配置里存的就这个。
+     */
+    private static boolean isKeyPoolKey(String lk) {
+        if (lk == null) return false;
+        return lk.equals("tikukeys") || lk.equals("tikuhai_keys")
+                || lk.equals("tikuhai-keys") || lk.equals("tikukey");
+    }
+
+    /** environment.json：系统 / 机型 / ABI / 语言 / 包名版本 / 屏幕 / 内存 */
+    private static JSONObject buildEnvironment(Context c) {
+        JSONObject o = new JSONObject();
+        try { o.put("sdk", android.os.Build.VERSION.SDK_INT); } catch (Throwable t) {}
+        try { o.put("release", android.os.Build.VERSION.RELEASE); } catch (Throwable t) {}
+        try { o.put("model", android.os.Build.MODEL); } catch (Throwable t) {}
+        try { o.put("abi", abiText()); } catch (Throwable t) {}
+        try { o.put("locale", Locale.getDefault().toString()); } catch (Throwable t) {}
+        try { o.put("app_pkg", c.getPackageName()); } catch (Throwable t) {}
+        try { o.put("app_ver", sVer + "(" + sVc + ")"); } catch (Throwable t) {}
+        try {
+            android.util.DisplayMetrics dm = c.getResources().getDisplayMetrics();
+            o.put("screen", dm.widthPixels + "x" + dm.heightPixels + "@" + dm.densityDpi + "dpi");
+        } catch (Throwable t) {}
+        try {
+            Runtime rt = Runtime.getRuntime();
+            o.put("mem", (rt.maxMemory() / MB) + "MB max / " + (rt.totalMemory() / MB) + "MB total");
+        } catch (Throwable t) {}
+        try { o.put("log_session", sSession); } catch (Throwable t) {}
+        try { o.put("log_dir", sDir == null ? "" : "~"); } catch (Throwable t) {}
+        return o;
+    }
+
+    private static String abiText() {
+        try {
+            String[] a = android.os.Build.SUPPORTED_ABIS;
+            if (a != null && a.length > 0) return a[0];
+        } catch (Throwable t) { /* 老 API 走下面 */ }
+        try { return android.os.Build.CPU_ABI; } catch (Throwable t) { return ""; }
+    }
+
+    /** user_description.txt：用户自述三段，逐段过 redact 并限长 */
+    private static String buildUserDesc(String what, String expect, String actual) {
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("[你刚才做了什么]\n");
+        sb.append(safeText(what)).append('\n');
+        sb.append("[原本期待]\n");
+        sb.append(safeText(expect)).append('\n');
+        sb.append("[实际出现]\n");
+        sb.append(safeText(actual)).append('\n');
+        return sb.toString();
+    }
+
+    private static String safeText(String s) {
+        try {
+            if (s == null || s.trim().length() == 0) return "(未填写)";
+            return clip(redact(s.trim()), 2000);
+        } catch (Throwable t) {
+            return "(未填写)";
+        }
     }
 }

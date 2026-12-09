@@ -107,8 +107,9 @@ public class KsnTiku {
      */
     static FreeRes freeQuery(String stem, String key, int timeoutSec){
         FreeRes out=new FreeRes();
+        long t0=System.currentTimeMillis();
         String s=stem==null?"":stem.trim();
-        if(s.length()==0){ out.reason="empty_stem"; return out; }
+        if(s.length()==0){ out.reason="empty_stem"; logFree(out,t0); return out; }
         String tk=key==null?"":key.trim();
         int to=clamp(timeoutSec,5,30);
         synchronized(FREE_LOCK){
@@ -117,7 +118,7 @@ public class KsnTiku {
                 if(gap<FREE_GAP_MS){ try{ Thread.sleep(FREE_GAP_MS-gap); }catch(Throwable t){} }
                 String body;
                 try{ body="question="+URLEncoder.encode(s,"UTF-8"); }
-                catch(Throwable t){ out.reason="encode_err"; return out; }
+                catch(Throwable t){ out.reason="encode_err"; logFree(out,t0); return out; }
                 String[][] hs;
                 if(tk.length()>0){
                     hs=new String[][]{{"Authorization",tk},{"User-Agent",FREE_UA}};
@@ -132,30 +133,53 @@ public class KsnTiku {
                 if(r.code<200||r.code>=300){
                     if(r.code<0) sFreeReachable=false;      // 网络层连不上 → 本批剩余题别再等 1.2s
                     out.reason=(r.code<0?"网络异常":"HTTP "+r.code);
+                    logFree(out,t0);
                     return out;
                 }
                 sFreeReachable=true;
                 JSONObject o=safeObj(r.body);
-                if(o==null){ out.reason="响应不是 JSON"; return out; }
+                if(o==null){ out.reason="响应不是 JSON"; logFree(out,t0); return out; }
                 int code=o.optInt("code",-99);
                 out.code=Integer.valueOf(code);
                 if(code==1){
                     List<String> vals=valuesOf(o.opt("data"));
-                    if(vals.isEmpty()){ out.reason="empty_data"; return out; }
-                    out.values=vals; out.reason=""; return out;
+                    if(vals.isEmpty()){ out.reason="empty_data"; logFree(out,t0); return out; }
+                    out.values=vals; out.reason=""; logFree(out,t0); return out;
                 }
-                if(code==-1){ out.reason="not_found"; return out; }   // data 是广告, 不是答案
+                if(code==-1){ out.reason="not_found"; logFree(out,t0); return out; }   // data 是广告, 不是答案
                 if(code==-2){                                         // 流控 → 退避重试
                     out.reason="rate_limited";
                     try{ Thread.sleep(2500L*(attempt+1)); }catch(Throwable t){}
                     continue;
                 }
                 out.reason="code="+code+" "+shortStr(o.optString("msg",""),60);
+                logFree(out,t0);
                 return out;
             }
         }
         if(out.reason.length()==0) out.reason="retry_exhausted";
+        logFree(out,t0);
         return out;
+    }
+
+    /**
+     * tiku.free：免费库一次调用。
+     *
+     * data 只留 {ms, code, reason, hit} —— **绝不记题干**（stem 是题目原文）。
+     * reason 用库自己的短码原样带（empty_stem / not_found / rate_limited / 网络异常…），
+     * 这样「为什么这题没命中」在日志里能直接读出来，而不是只能看到一句「miss」。
+     */
+    private static void logFree(FreeRes r, long t0){
+        try{
+            if(r==null) return;
+            JSONObject d=new JSONObject();
+            d.put("ms", System.currentTimeMillis()-t0);
+            d.put("code", r.code==null?-99:r.code.intValue());
+            d.put("reason", r.reason==null?"":r.reason);
+            d.put("hit", r.hit());
+            d.put("http", r.http);
+            KsnLog.mod("tiku","tiku.free",KsnAgnes.op(),null,d);
+        }catch(Throwable t){ /* ignore */ }
     }
 
     // ================= 付费库 (search.tikuhai.com, 卡密池) =================
@@ -199,12 +223,28 @@ public class KsnTiku {
 
     /** 当前卡废掉, 换下一张 */
     private static void killKey(List<String> ks, String reason){
+        // ★ 日志必须放在锁外：KsnLog 的 W/E 级是**同步写盘**的。
+        //   一旦按规格把 tiku.key.killed 升到 W，在 synchronized(POOL_LOCK) 里写盘
+        //   就是把磁盘 IO 塞进了卡密池的临界区 —— 别的答题线程会在这里排队等 fsync。
+        int killedIdx=-1;
+        String killedMask="";
         synchronized(POOL_LOCK){
             if(sIdx<ks.size()){
                 sDead.add(ks.get(sIdx));
                 Log.i(TAG,"卡密 #"+(sIdx+1)+" ("+mask(ks.get(sIdx))+") 废掉: "+reason);
+                killedIdx=sIdx+1;
+                killedMask=mask(ks.get(sIdx));
             }
             sIdx++;
+        }
+        if(killedIdx>0){
+            try{
+                JSONObject d=new JSONObject();
+                d.put("idx", killedIdx);
+                d.put("reason", reason==null?"":reason);
+                d.put("key", killedMask);
+                KsnLog.mod("tiku","tiku.key.killed",KsnAgnes.op(),null,d);
+            }catch(Throwable t){}
         }
     }
 
@@ -213,6 +253,11 @@ public class KsnTiku {
             sTripped=true; sTrippedReason=reason==null?"":reason;
         }
         Log.i(TAG,"付费题库熔断: "+sTrippedReason+" (本进程不再打接口, 转模型兜底)");
+        try{
+            JSONObject d=new JSONObject();
+            d.put("reason", sTrippedReason);
+            KsnLog.mod("tiku","tiku.trip",KsnAgnes.op(),null,d);
+        }catch(Throwable t){}
     }
 
     /** 复位熔断 + 卡密池 (设置页测试、换卡后手动救活用) */
@@ -264,22 +309,47 @@ public class KsnTiku {
      */
     private static Resp paidCall(String base, String path, String json, KsnAgnes.Cfg cfg, List<String> ks){
         int guard=0;
+        long t0=System.currentTimeMillis();
+        int keyIdx0=-1;
+        try{ synchronized(POOL_LOCK){ keyIdx0=sIdx+1; } }catch(Throwable t){}
+        Resp out=null;
         while(true){
-            synchronized(POOL_LOCK){ if(sTripped) return null; }
+            synchronized(POOL_LOCK){ if(sTripped){ out=null; break; } }
             String key=curKey(ks);
-            if(key==null){ trip("卡密池已全部用尽/失效"); return null; }
+            if(key==null){ trip("卡密池已全部用尽/失效"); out=null; break; }
             int to=clamp(cfg==null?0:cfg.tikuTimeout,5,30);
             Resp r=send(base+path,"application/json",json,
                     new String[][]{{"X-Consumer-Token",key},{"User-Agent",PAID_UA}},
                     Math.min(to,8)*1000, to*1000);
             String err=paidAuthErr(r);
-            if(err==null) return r;
+            if(err==null){ out=r; break; }
             guard++;
-            if(guard>ks.size()+1){ trip(err); return null; }
+            if(guard>ks.size()+1){ trip(err); out=null; break; }
             killKey(ks, err);
-            if(curKey(ks)==null){ trip(err); return null; }
+            if(curKey(ks)==null){ trip(err); out=null; break; }
             Log.i(TAG,"换下一张卡密重发同一请求 ("+path+")");
         }
+        logPaid(path, keyIdx0, out, System.currentTimeMillis()-t0);
+        return out;
+    }
+
+    /**
+     * tiku.paid：付费库一次调用。
+     *
+     * data 只留 {ms, code, key_idx, hit, path}。**卡密绝不入日志**：
+     * key_idx 是池里第几张（1 起），不是卡密本身；真要追卡密用 mask()。
+     * path 只留 search/exact 这种短名，不带 host（endpoint 可能被用户填成带 token 的地址）。
+     */
+    private static void logPaid(String path, int keyIdx, Resp r, long ms){
+        try{
+            JSONObject d=new JSONObject();
+            d.put("ms", ms);
+            d.put("code", r==null?-1:r.code);
+            d.put("key_idx", keyIdx);
+            d.put("hit", r!=null && r.code>=200 && r.code<300);
+            d.put("path", path==null?"":path);
+            KsnLog.mod("tiku","tiku.paid",KsnAgnes.op(),null,d);
+        }catch(Throwable t){ /* ignore */ }
     }
 
     /**
@@ -382,6 +452,7 @@ public class KsnTiku {
                     // ============================================================
                     if(ai){
                         Log.i(TAG,"paid exact 命中但 ai_generated=true → 弃用, 交模型重答");
+                        reject("ai_generated", "exact");
                         return null;
                     }
                     JSONArray items=data.optJSONArray("items");
@@ -389,6 +460,7 @@ public class KsnTiku {
                         JSONObject it=items.optJSONObject(0);
                         if(it!=null && it.optBoolean("ai_generated",false)){
                             Log.i(TAG,"paid exact item.ai_generated=true → 弃用, 交模型重答");
+                            reject("ai_generated", "exact_item");
                             return null;
                         }
 
@@ -400,6 +472,7 @@ public class KsnTiku {
                                 return byFlag;
                             }
                             Log.i(TAG,"is_correct value not usable for type: "+byFlag);
+                            reject("type_mismatch", "exact_is_correct");
                         }
 
                         // (2) 退回 answer.values; 只做「能否填进题型」硬校验
@@ -408,6 +481,7 @@ public class KsnTiku {
                         if(vals!=null && !vals.isEmpty()){
                             if(!valueUsableForType(vals, q)){
                                 Log.i(TAG,"精确命中但值不合题型, 视为 miss 继续模糊搜索: type="+q.type+" vals="+vals);
+                                reject("type_mismatch", "exact_values");
                                 vals=null;
                             } else {
                                 return vals;
@@ -443,6 +517,7 @@ public class KsnTiku {
         JSONObject envData=env2.optJSONObject("data");
         if(envData!=null && envData.optBoolean("ai_generated",false)){
             Log.i(TAG,"paid fuzzy data.ai_generated=true → 弃用, 交模型重答");
+            reject("ai_generated", "fuzzy_data");
             return null;
         }
         JSONArray data2=env2.optJSONArray("data");
@@ -461,6 +536,7 @@ public class KsnTiku {
             // 只按答案形状判，不看与题干重合 —— 后者会系统性误杀填空题答案）。
             if(fuzzyAnswerJunk(vals)){
                 Log.i(TAG,"fuzzy 命中但答案是垃圾串, 丢弃: "+vals);
+                reject("junk", "fuzzy");
                 continue;
             }
             return vals;
@@ -484,7 +560,7 @@ public class KsnTiku {
             if(!cfg.tikuFirst) return null;
             String stem=q.stem==null?"":q.stem.trim();
             if(stem.length()<2) return null;
-            if(stem.length()>MAX_STEM){ Log.i(TAG,"题干过长 "+stem.length()+" 字, 跳过题库"); return null; }
+            if(stem.length()>MAX_STEM){ Log.i(TAG,"题干过长 "+stem.length()+" 字, 跳过题库"); reject("stem_too_long","lookup"); return null; }
 
             // ---- 1) 免费库优先: 不用卡密、不耗额度 ----
             if(allowFree && cfg.tikuFree){
@@ -496,6 +572,7 @@ public class KsnTiku {
                         Hit h=new Hit(); h.value=v; h.src="免费库"; return h;
                     }
                     Log.i(TAG,"免费库命中但映射不到选项: "+fr.values);
+                    reject("no_option_match","free");
                 } else if(fr.reason.length()>0 && !"not_found".equals(fr.reason)){
                     Log.i(TAG,"免费库 miss: "+fr.reason);
                 }
@@ -510,10 +587,27 @@ public class KsnTiku {
                         Hit h=new Hit(); h.value=v; h.src="付费库"; return h;
                     }
                     Log.i(TAG,"付费库命中但映射不到选项: "+pv);
+                    reject("no_option_match","paid");
                 }
             }
         }catch(Throwable t){ Log.i(TAG,"lookup err "+t); }
         return null;   // 全 miss → 模型兜底
+    }
+
+    /**
+     * tiku.reject：命中了但被拒收。
+     *
+     * why 的枚举照文档 §3.2：ai_generated / type_mismatch / junk / no_option_match，
+     * 另外补两个既有分支（stem_too_long / tiku_err 由 KsnAgnes 记）。
+     * data 只带 why + 来源标签，**绝不带命中的答案值或题干** —— 那正是要拒收的内容。
+     */
+    static void reject(String why, String from){
+        try{
+            JSONObject d=new JSONObject();
+            d.put("why", why==null?"":why);
+            d.put("from", from==null?"":from);
+            KsnLog.mod("tiku","tiku.reject",KsnAgnes.op(),null,d);
+        }catch(Throwable t){ /* ignore */ }
     }
 
     /** 兼容旧签名 (无选项): 选项从题干文本里自己剥 */
