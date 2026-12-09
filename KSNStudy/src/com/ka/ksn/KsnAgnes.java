@@ -656,17 +656,81 @@ public class KsnAgnes {
         case '\n': b.append("\\n"); break; case '\r': b.append("\\r"); break; case '\t': b.append("\\t"); break;
         default: if(ch<32) b.append(String.format("\\u%04x",(int)ch)); else b.append(ch); } }
     return b.append('"').toString(); }
+  /**
+   * 从 chat/completions 响应里取出 content。
+   *
+   * 旧实现是手写扫字符串找 `"content"` 后面第一对引号：
+   *     int j=resp.indexOf('"',i+1); int k=resp.indexOf('"',j+1);
+   * 这是**错的**：content 本身是 JSON 字符串，里面全是 \" 转义引号，
+   * 下一个引号往往就是那个转义引号 —— 于是答案被截成两个字符 "{\"。
+   *
+   * 后果非常隐蔽：
+   *   · 选择题答案是纯字母（无引号）→ 碰巧正确，看起来一切正常
+   *   · 填空/简答的文字答案必然带 JSON 引号 → 必然被截断
+   *     → tryParseAnswers 拿不到 JSON → 兜底把 "{\" 写进第一个空
+   *   · 表面上像「模型没参与、题库在兜」，其实模型答了、答案在落地前碎掉
+   *
+   * 现在直接用 org.json 正规解析，不再手写转义处理。
+   */
   private static String extract(String resp){
+    if(resp==null) return "";
+    // 1) 正规解析（快且正确）
     try{
-      int i=resp.indexOf("\"content\""); if(i<0)return resp;
-      i=resp.indexOf(':',i); int j=resp.indexOf('"',i+1); int k=resp.indexOf('"',j+1);
-      String c0=resp.substring(j+1,k); StringBuilder o=new StringBuilder(); int m=0;
-      while(m<c0.length()){ char ch=c0.charAt(m);
-        if(ch=='\\'&&m+1<c0.length()){ char nx=c0.charAt(m+1);
-          switch(nx){ case 'n':o.append('\n');break; case 't':o.append('\t');break; case '"':o.append('"');break; case '\\':o.append('\\');break;
-            case 'u': o.append((char)Integer.parseInt(c0.substring(m+2,m+6),16)); m+=4; break; default:o.append(nx); } m+=2; continue; }
-        o.append(ch); m++; }
-      return o.toString();
+      JSONObject o=new JSONObject(resp);
+      JSONArray ch=o.optJSONArray("choices");
+      if(ch!=null && ch.length()>0){
+        JSONObject c0=ch.optJSONObject(0);
+        if(c0!=null){
+          JSONObject msg=c0.optJSONObject("message");
+          if(msg!=null){
+            String ct=msg.optString("content","");
+            if(ct!=null && ct.length()>0) return ct;
+            // 推理模型可能把答案放 reasoning_content / 只有 tool_calls
+            String rc=msg.optString("reasoning_content","");
+            if(rc!=null && rc.length()>0) return rc;
+          }
+          String txt=c0.optString("text","");
+          if(txt!=null && txt.length()>0) return txt;
+        }
+      }
+      // 有些端点直接给 content
+      String direct=o.optString("content","");
+      if(direct!=null && direct.length()>0) return direct;
+    }catch(Throwable t){ /* 不是标准 JSON，走下面的兜底 */ }
+
+    // 2) 兜底：老办法（有些端点的响应不是标准 JSON）
+    try{
+      int i=resp.indexOf("\"content\""); if(i<0) return resp;
+      i=resp.indexOf(':',i);
+      int j=resp.indexOf('"',i+1); if(j<0) return resp;
+      // 这里必须处理转义：从 j+1 开始扫到**未转义**的收尾引号
+      StringBuilder sb=new StringBuilder();
+      int m=j+1;
+      while(m<resp.length()){
+        char ch=resp.charAt(m);
+        if(ch=='\\'){
+          if(m+1>=resp.length()) break;
+          char nx=resp.charAt(m+1);
+          switch(nx){
+            case 'n': sb.append('\n'); break;
+            case 't': sb.append('\t'); break;
+            case 'r': sb.append('\r'); break;
+            case '"': sb.append('"'); break;
+            case '\\': sb.append('\\'); break;
+            case '/': sb.append('/'); break;
+            case 'u':
+              try{ sb.append((char)Integer.parseInt(resp.substring(m+2,m+6),16)); m+=4; }
+              catch(Throwable t2){ sb.append(nx); }
+              break;
+            default: sb.append(nx);
+          }
+          m+=2; continue;
+        }
+        if(ch=='"') break;          // 未转义的收尾引号 → content 结束
+        sb.append(ch); m++;
+      }
+      String out=sb.toString();
+      return out.length()>0? out : resp;
     }catch(Exception e){ return resp; }
   }
   private static String readAll(InputStream is)throws IOException{ if(is==null)return "";

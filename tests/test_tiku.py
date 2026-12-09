@@ -288,6 +288,47 @@ def main():
     check('KsnTiku 提供 paidAvailable', 'public static boolean paidAvailable' in tsrc)
     check('paidAvailable 检查卡密非空', 'keyPool(cfg.tikuKeys).isEmpty()' in tsrc)
 
+    print('\n=== 10) extract() 不能把模型答案打碎（防回退）===')
+    # 旧实现手写扫引号：int k=resp.indexOf('"',j+1) —— content 里全是 \" 转义引号，
+    # k 落在转义引号上，答案被截成 "{\\"。选择题纯字母碰巧能过，填空必碎。
+    agnes2 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                          'KSNStudy', 'src', 'com', 'ka', 'ksn', 'KsnAgnes.java')
+    a2 = open(agnes2, encoding='utf-8').read()
+    check('extract 用 org.json 解析', 'new JSONObject(resp)' in a2)
+    # 只查「代码行」里还有没有裸 indexOf 取收尾引号（注释里引用旧写法不算）
+    bad_k = [ln for ln in a2.splitlines()
+             if 'int k=resp.indexOf' in ln and not ln.strip().startswith('*')
+             and not ln.strip().startswith('//')]
+    check('extract 不再用裸 indexOf 取收尾引号', len(bad_k) == 0, str(bad_k[:1]))
+    check('extract 兜底处理转义引号', '未转义的收尾引号' in a2)
+
+    print('\n=== 11) 多空填空分隔符必须是换行 ===')
+    tiku2 = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         'KSNStudy', 'src', 'com', 'ka', 'ksn', 'KsnTiku.java')
+    t2 = open(tiku2, encoding='utf-8').read()
+    check("shape 多值用换行拼", "sb.append('\\n')" in t2)
+    # 只检查 shape() 里有没有用空格拼多空答案。
+    # 注意 parseBlock 里拼「选项正文跨行」用的是空格（那是对的），不能一起算。
+    shape_seg = ''
+    _si = t2.find('static String shape(')
+    if _si >= 0:
+        _sj = t2.find('\n    static ', _si + 10)
+        shape_seg = t2[_si: _sj if _sj > 0 else _si + 3000]
+    bad_sp = [ln for ln in shape_seg.splitlines()
+              if "sb.append(' ')" in ln and not ln.strip().startswith('//')]
+    check('shape 不再用空格拼多值', len(bad_sp) == 0, str(bad_sp[:1]))
+
+    print('\n=== 12) fuzzy 命中要挡垃圾，但不能误杀填空题答案 ===')
+    # 最初用「答案与题干重合度」判相关，子智能体实测 20 例误杀 8 例，
+    # 全是正确答案（advertise / TCP / 1949年 / 《齐民要术》…）：
+    # 填空题答案是术语、题干是问句，字面本就不重合。
+    # 现在只按答案形状判垃圾，详见 tests/test_fuzzy_junk.py（24 例全覆盖）。
+    check('存在 fuzzyAnswerJunk', 'static boolean fuzzyAnswerJunk' in t2)
+    check('已删除按题干重合的旧判据', 'fuzzyAnswerRelated' not in t2)
+    check('fuzzy 循环里调用了 junk 判定', 'fuzzyAnswerJunk(vals)' in t2)
+    check('fuzzy 请求带 type（从源头提高准确率）',
+          'fb.put("type", paidType(q))' in t2)
+
     print('\n' + '=' * 50)
     print('通过 %d / %d' % (len(PASS), len(PASS) + len(FAIL)))
     if FAIL:

@@ -423,7 +423,14 @@ public class KsnTiku {
         kw=kw.trim();
         if(kw.length()==0) return null;
         JSONObject fb=new JSONObject();
-        try{ fb.put("keyword",kw); }catch(Throwable t){ return null; }
+        try{
+            fb.put("keyword",kw);
+            // 顺带把题型也带上。
+            // 原来 fuzzy 只发 keyword，服务端不知道题型，
+            // 可能把其它题型的答案当命中返回（junk 的源头之一）。
+            // exact 那条本来就带 type，fuzzy 没理由不带。
+            try{ fb.put("type", paidType(q)); }catch(Throwable t2){}
+        }catch(Throwable t){ return null; }
         Resp r2=paidCall(base,"search/fuzzy",fb.toString(),cfg,ks);
         if(r2==null || r2.code<200 || r2.code>=300) return null;
         JSONObject env2=safeObj(r2.body);
@@ -448,7 +455,15 @@ public class KsnTiku {
             JSONObject ans=it.optJSONObject("answer");
             if(ans==null) continue;
             List<String> vals=valuesOf(ans.opt("values"));
-            if(vals!=null && !vals.isEmpty()) return vals;
+            if(vals==null || vals.isEmpty()) continue;
+            // 模糊搜索的关键词只有题干前 30 字，命中结果和原题的相关性远低于精确搜索。
+            // 所以这里要挡掉**明显是垃圾**的答案（见 fuzzyAnswerJunk 的注释：
+            // 只按答案形状判，不看与题干重合 —— 后者会系统性误杀填空题答案）。
+            if(fuzzyAnswerJunk(vals)){
+                Log.i(TAG,"fuzzy 命中但答案是垃圾串, 丢弃: "+vals);
+                continue;
+            }
+            return vals;
         }
         return null;
     }
@@ -504,6 +519,75 @@ public class KsnTiku {
     /** 兼容旧签名 (无选项): 选项从题干文本里自己剥 */
     public static Hit lookup(Context ctx, KsnAgnes.Cfg cfg, String stem, String type){
         return lookup(ctx,cfg,parseBlock(type,stem),true);
+    }
+
+    /**
+     * 模糊搜索命中的答案是不是**明显垃圾**。
+     *
+     * 这里**刻意不看「答案与题干是否重合」**。
+     * 最初我就是用重合度做判据，结果实测 20 例里误杀 8 例，全是正确答案：
+     *   advertise / serviceClient / 1949年 / TCP / 《齐民要术》 /
+     *   先来先服务 / SYN,SYN-ACK,ACK / 两个或以上进程…
+     * 原因很简单：填空题的答案是**术语**，题干是**问句**，
+     *   题干「ROS 服务系统中，服务端调用____()注册服务…」
+     *   答案「advertise」
+     * 两者字面重合只有 r/s 两个字符。用重合度判，等于系统性拒绝填空题答案。
+     *
+     * 而且这种误杀在有模型时看不出来（模型会顶替），
+     * 一旦模型不可用（503 / key 失效），就是**直接把正确答案丢掉、卷面空白**。
+     *
+     * 现在只看**答案本身的形状**，只拦明显是垃圾的两类：
+     *   ① 长英文串，带 - 或 _ 且没有空格  → integral-graph-junk 这类拼出来的假词
+     *   ② 长英文串，词数 > 6              → select … inner join … 这类整串
+     * 其余一律放行：中文答案、短答案（术语/缩写/年份/端口）、正常长句子。
+     */
+    static boolean fuzzyAnswerJunk(List<String> vals){
+        try{
+            if(vals==null || vals.isEmpty()) return false;
+            StringBuilder ab=new StringBuilder();
+            for(int i=0;i<vals.size();i++){
+                String v=vals.get(i);
+                if(v!=null) ab.append(v.trim()).append(' ');
+            }
+            String ans=ab.toString().trim();
+            if(ans.length()==0) return true;
+            // 含中文 → 正常答案，放行
+            boolean hasCjk=false;
+            for(int i=0;i<ans.length();i++){
+                char c=ans.charAt(i);
+                if(c>='\u4e00' && c<='\u9fff'){ hasCjk=true; break; }
+            }
+            if(hasCjk) return false;
+
+            // 单个「词」但很长、且是**连字符拼接的多个英文段** → 拼出来的假词。
+            //
+            // 判据要窄：integral-graph-junk 有三个 - 分隔的英文段；
+            // 而 std_msgs/String、/chat_data 这类正常答案虽然带 _ 和 /，
+            // 但它们是标识符，不是「连字符拼出来的短语」。
+            // 所以只看 -（不是 _），并且要求至少 2 个连字符。
+            if(ans.indexOf(' ') < 0){
+                int dash=0;
+                for(int i=0;i<ans.length();i++){ if(ans.charAt(i)=='-') dash++; }
+                if(dash>=2 && ans.length()>=8) return true;
+            }
+
+            // 多词但每个词都只有 1 个字符（a b c d e f g h）→ 无意义。
+            // 这条要在「短答案放行」之前判：这类串长度往往不到 20。
+            if(ans.indexOf(' ')>0){
+                String[] tw=ans.split("\\s+");
+                boolean allOne=true;
+                for(int i=0;i<tw.length;i++){ if(tw[i].length()>1){ allOne=false; break; } }
+                if(tw.length>=4 && allOne) return true;
+            }
+
+            // 短答案（术语 / 缩写 / 年份 / 端口 / 标识符）→ 放行
+            if(ans.length()<=20) return false;
+
+            String[] words=ans.split("\\s+");
+            // 词数过多 → 整串垃圾（select … inner join …）
+            if(words.length>6) return true;
+            return false;
+        }catch(Throwable t){ return false; }   // 判不了就放行，绝不误杀
     }
 
     // ================= 答案解析: 答案 → 页面能用的值 =================
@@ -616,14 +700,19 @@ public class KsnTiku {
             String lt=matchOptions(vals,q.opts,q.letters);
             if(lt!=null&&lt.length()>0) return lt;
         }
-        // 填空/简答: 文字答案; 多空用空格拼 (app.js 会按空格分填多个输入框)
+        // 填空/简答: 文字答案。
+        // 多空之间用**换行**分隔，不能用空格 ——
+        // app.js 的 splitBlankParts() 首选换行/||/；/编号/顿号，
+        // **不认单个空格**（答案本身可能含空格，按空格拆会拆错）。
+        // 实测用空格拼时：[{qid:q0,"advertise serviceClient"}] → 只填进第 1 空，
+        // 卷面变成 ["advertise serviceClient", ""]。
         StringBuilder sb=new StringBuilder();
         for(int i=0;i<vals.size();i++){
             String v=vals.get(i);
             if(v==null) continue;
             String s=v.trim();
             if(s.length()==0) continue;
-            if(sb.length()>0) sb.append(' ');
+            if(sb.length()>0) sb.append('\n');
             sb.append(s);
         }
         return sb.length()==0?null:sb.toString();
