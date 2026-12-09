@@ -86,12 +86,12 @@ public class KsnAttach {
             synchronized(glassLock){ if(cfgCbRegistered) return; cfgCbRegistered=true; }
             final android.content.ComponentCallbacks cb=new android.content.ComponentCallbacks(){
                 @Override public void onConfigurationChanged(android.content.res.Configuration c){
-                    android.util.Log.i("KSN","外 观 变 更 (浅/深 色), 重 挂 玻 璃 条");
+                    android.util.Log.i("KSN","外观变更 (浅/深色), 重挂玻璃条");
                     try{ tabBar=null; }catch(Throwable t){}
                     final Activity hh=lastHost;
                     if(hh==null || hh.isFinishing()) return;
                     hh.runOnUiThread(new Runnable(){ @Override public void run(){
-                        if(hh.isFinishing() || hh.isDestroyed()){ android.util.Log.i("KSN","宿 主 已 析 构, 等 下 次 attach"); return; }
+                        if(hh.isFinishing() || hh.isDestroyed()){ android.util.Log.i("KSN","宿主已析构, 等下次 attach"); return; }
                         attach(hh);
                     }});
                 }
@@ -125,7 +125,7 @@ public class KsnAttach {
                     }catch(Throwable t){ android.util.Log.w("KSN","onboard/update trigger: "+t); }
                 }});
             }
-            if(tabBar!=null && !attachedToWindow(tabBar)){ android.util.Log.i("KSN","tabBar 已 离 树 (外 观/宿 主 变 更?), 清 除 重 建"); tabBar=null; }
+            if(tabBar!=null && !attachedToWindow(tabBar)){ android.util.Log.i("KSN","tabBar 已离树 (外观/宿主变更?), 清除重建"); tabBar=null; }
             if(tabBar!=null) return true;
             View decor=a.getWindow().getDecorView();
             if(decor==null || decor.getHeight()<=0){ android.util.Log.i("KSN","doAttach: decor not ready, wait"); return false; }
@@ -134,7 +134,7 @@ public class KsnAttach {
             // 1) 找 原生 底栏: 优先 锚 TabWidget (id=android:id/tabs), 否则 通用 底部 行
             final int H=root.getHeight();
             final ViewGroup tabRow=findTabRow(root, H);
-            if(tabRow==null){ android.util.Log.i("KSN","doAttach: 底栏 行 未 找到, retry"); return false; }
+            if(tabRow==null){ android.util.Log.i("KSN","doAttach: 底栏行未找到, retry"); return false; }
             // 行内 的 tab 格 (按 x 排序, 过滤 掉 非 tab 的 装饰)
             final ArrayList<View> tabs=new ArrayList<View>();
             for(int i=0;i<tabRow.getChildCount();i++){
@@ -144,7 +144,7 @@ public class KsnAttach {
             Collections.sort(tabs, new java.util.Comparator<View>(){
                 @Override public int compare(View x, View y){ return Integer.compare(x.getLeft(), y.getLeft()); }
             });
-            if(tabs.size()<2){ android.util.Log.i("KSN","doAttach: 底栏 格="+tabs.size()+" (<2), retry"); return false; }
+            if(tabs.size()<2){ android.util.Log.i("KSN","doAttach: 底栏格="+tabs.size()+" (<2), retry"); return false; }
 
             // 2) 读 原生 tab 的 文字 标签
             ArrayList<String> labels=new ArrayList<String>();
@@ -152,7 +152,7 @@ public class KsnAttach {
             // 玻璃 条 显示 全部 原生 tab (含 "我"/"我的" 切 账号 那 格); KSN 走 官方 设置 页, 不 占 玻璃 槽
             ArrayList<Integer> shownIdx=new ArrayList<Integer>();
             for(int i=0;i<tabs.size();i++){ shownIdx.add(i); }
-            android.util.Log.i("KSN","doAttach: native="+labels+" shown="+shownIdx+" (含 我)");
+            android.util.Log.i("KSN","doAttach: native="+labels+" shown="+shownIdx+" (含我)");
 
             // 3) 先建玻璃条，**成功之后**才隐藏原生底栏。
             //    顺序很关键：原来先 setVisibility(INVISIBLE) 再建，一旦玻璃条起不来
@@ -417,7 +417,7 @@ public class KsnAttach {
             tabCls.getMethod("setOnTabSelected", fn1).invoke(tabBarInst, cb);
 
             setInt(tabCls, tabBarInst, "setSelectedIndex", 0);
-            android.util.Log.i("KSN","glass tabBar built: "+shownIdx.size()+" items (含 我)");
+            android.util.Log.i("KSN","glass tabBar built: "+shownIdx.size()+" items (含我)");
             return (View)tabBarInst;
         }catch(Throwable t){ logChain("buildGlassTabBar", t); return null; }
     }
@@ -451,7 +451,7 @@ public class KsnAttach {
                 View row=a.findViewById(id);
                 if(row!=null){
                     row.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ openSettings(a); } });
-                    android.util.Log.i("KSN","hookSettings: KSN 行 已 挂 接");
+                    android.util.Log.i("KSN","hookSettings: KSN 行已挂接");
                 } else {
                     injectSettingsEntry(a);
                 }
@@ -505,7 +505,7 @@ public class KsnAttach {
                     if(act!=null) KsnUpdater.aboutPanelOnView(act, v);
                 }catch(Throwable t){}
             } }, 300);
-            android.util.Log.i("KSN","hookAboutView: 关 于 片 段 根 视 图 已 挂 接 ctx="+(c==null?"?":c.getClass().getName()));
+            android.util.Log.i("KSN","hookAboutView: 关于片段根视图已挂接 ctx="+(c==null?"?":c.getClass().getName()));
         }catch(Throwable t){ android.util.Log.w("KSN","hookAboutView fail: "+t); }
     }
 

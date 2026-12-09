@@ -181,6 +181,14 @@ def main():
     try:
         for d in needed:
             dex = os.path.join(tmp, d)
+            # 某个断言引用了包里不存在的 dex（例如新增的 classes15.dex 还没构建）时，
+            # 走干净 FAIL 而不是抛未捕获 KeyError 堆一堆 traceback。
+            if d not in names:
+                print('\n== dex 层面 ==')
+                print('  [FAIL] 所需 dex 不在包里: %s' % d)
+                print('\n' + '=' * 68)
+                print('失败 1 项')
+                return 1
             with open(dex, 'wb') as f:
                 f.write(z.read(d))
             out = os.path.join(tmp, d + '.smali')

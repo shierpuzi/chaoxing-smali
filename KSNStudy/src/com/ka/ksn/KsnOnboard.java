@@ -56,12 +56,12 @@ public class KsnOnboard extends Activity {
 
         TextView info=new TextView(this); info.setTextColor(0xFF2A3A52); info.setTextSize(15); info.setLineSpacing(dp(4),1f);
         info.setText("本版由 KSN 逆向分析完成 · 代表: KSN\n\n"
-            +"· 自动 答 题 (考 试/作 业/随 堂) · 自 动 交 卷\n"
-            +"· 签 到 自 动 (人 脸/签 到 码/手 势/定 位/口 令)\n"
-            +"· 考 试 脱 控 · 液 态 玻 璃 设 置 · 自 主 更 新\n\n"
-            +"隐 私 说 明: 配 置/人 脸 照/锁 定 坐 标 只 存 本 地 应 用 目 录,\n"
-            +"AI 请 求 仅 发 你 自 填 的 模 型 接 口, 不 上 传 个 人 数 据.\n\n"
-            +"有 问 题 联 系: QQ 3272707794");
+            +"· 自动答题 (考试/作业/随堂) · 自动交卷\n"
+            +"· 签到自动 (人脸/签到码/手势/定位/口令)\n"
+            +"· 考试脱控 · 液态玻璃设置 · 自主更新\n\n"
+            +"隐私说明: 配置/人脸照/锁定坐标只存本地应用目录,\n"
+            +"AI 请求仅发你自填的模型接口, 不上传个人数据.\n\n"
+            +"有问题联系: QQ 3272707794");
         body.addView(info, lp(-1,-2,0));
 
         TextView disclaim=new TextView(this); disclaim.setText("· 本软件仅供学习 / 测试 · 请合理使用, 少用本软件, 多去仓库支持一下 ·");

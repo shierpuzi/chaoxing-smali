@@ -73,8 +73,8 @@ public class KsnUpdater {
               final Release r0=fetchLatest(repo);
               final Release r;
               if(KSN_FORCE && r0==null){ // 临 时 测 试: 网 络 拉 不 到 就 造 一 个 长 说 明 假 release 验 布 局
-                Release f=new Release(); f.tag="v6.7.2.99"; f.apkUrl=""; StringBuilder sb=new StringBuilder("更 新 说 明 (测 试 长 文 本): ");
-                for(int i=0;i<24;i++){ sb.append("· 修 复 项 ").append(i).append(" 优 化 性 能 与 稳 定 性 兼 容 更 多 机 型 修 改 已 知 问 题 提 升 相 题 速 度 与 准 确 率 兼 容 更 多 系 统 版 本 "); }
+                Release f=new Release(); f.tag="v6.7.2.99"; f.apkUrl=""; StringBuilder sb=new StringBuilder("更新说明 (测试长文本): ");
+                for(int i=0;i<24;i++){ sb.append("· 修复项 ").append(i).append(" 优化性能与稳定性兼容更多机型修改已知问题提升相题速度与准确率兼容更多系统版本 "); }
                 f.notes=sb.toString(); r=f;
               } else { r=r0; }
               host.runOnUiThread(new Runnable(){
@@ -86,16 +86,16 @@ public class KsnUpdater {
                   // ① 本 机 已 是 该 版 本 (或 更 高) → 不 弹, 只 同 步 记 住
                   if(localV.length()>0 && localV.equals(tagNorm)){
                     if(!r.tag.equals(lastSeen)) saveTag(host, r.tag);
-                    Log.i(TAG,"本 机 "+localV+" 已 是 最 新 "+r.tag+" → 不 弹");
+                    Log.i(TAG,"本机 "+localV+" 已是最新 "+r.tag+" → 不弹");
                     return;
                   }
                   // ② 该 tag 已 弹 过 / 已 见 过 → 不 再 弹
-                  if(r.tag.equals(lastSeen)){ Log.i(TAG,"tag "+r.tag+" 已 记 过 → 不 弹"); return; }
+                  if(r.tag.equals(lastSeen)){ Log.i(TAG,"tag "+r.tag+" 已记过 → 不弹"); return; }
                   // ③ 首 次 检 测 → 只 记 录 不 弹
-                  if(lastSeen.length()==0){ saveTag(host, r.tag); Log.i(TAG,"首 次 记 录 最 新 release "+r.tag+" (不 弹)"); return; }
+                  if(lastSeen.length()==0){ saveTag(host, r.tag); Log.i(TAG,"首次记录最新 release "+r.tag+" (不弹)"); return; }
                   // ④ 有 新 版 且 未 弹 过 → 弹 一 次; 弹 前 先 记 住, 之 后 不 管 点 什 么 都 不 重 弹 同 版
                   saveTag(host, r.tag);
-                  Log.i(TAG,"新 版 "+r.tag+" (本 机 "+(localV.length()>0?localV:"?")+") → 弹 一 次");
+                  Log.i(TAG,"新版 "+r.tag+" (本机 "+(localV.length()>0?localV:"?")+") → 弹一次");
                   showUpdate(host, r, cfg, KSN_FORCE_UPDATE);
                 }
               });
@@ -135,8 +135,8 @@ public class KsnUpdater {
         try{
             if(updRaf!=null){ updRaf.close(); updRaf=null; }
             long len=updFile==null?0:updFile.length();
-            if(len<100_000){ return "校 验 失 败: 文 件 不 完 整 ("+(len/1024)+"KB, 需 >100MB) · 请 重 新 下 载"; }
-            Log.i(TAG,"updFinish 校 验 通 过 len="+len+" tag="+updTag+" → 跳 安 装 器");
+            if(len<100_000){ return "校验失败: 文件不完整 ("+(len/1024)+"KB, 需 >100MB) · 请重新下载"; }
+            Log.i(TAG,"updFinish 校验通过 len="+len+" tag="+updTag+" → 跳安装器");
             String uri=installUri(host);
             host.runOnUiThread(new Runnable(){ @Override public void run(){
                 try{
@@ -149,8 +149,8 @@ public class KsnUpdater {
                         pm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); host.startActivity(pm); }catch(Throwable x){}
                 }
             }});
-            return "校 验 通 过 · "+(len/1048576)+" MB · 已 跳 转 安 装 器 · 完 成 后 配 置 自 动 保 留";
-        }catch(Throwable t){ return "校 验/安 装 失 败: "+t; }
+            return "校验通过 · "+(len/1048576)+" MB · 已跳转安装器 · 完成后配置自动保留";
+        }catch(Throwable t){ return "校验/安装失败: "+t; }
     }
     /** 给 关 于 页 拉 最 新 release (tag/apkUrl/notes) */
     public static String updLatestInfo(Context ctx){
@@ -178,10 +178,10 @@ public class KsnUpdater {
                     host.runOnUiThread(new Runnable(){
                         @Override public void run(){
                             String msg;
-                            if(r==null){ msg="KSN 更 新 检 测: 拉 不 到 更 新 · 稍 后 再 试"; }
-                            else if(lastSeen.length()==0){ msg="我 的 GitHub 最 新 "+r.tag+" · 首 次 检 测 (点 右 下 更 新 即 可 安 装)"; }
-                            else if(r.tag.equals(lastSeen)){ msg="我 的 GitHub 最 新 "+r.tag+" · 已 是 最 新 (非 官 方 更 新)"; }
-                            else { msg="我 的 GitHub 最 新 "+r.tag+" · 新 于 本 地 "+lastSeen+" · 可 更 新"; }
+                            if(r==null){ msg="KSN 更新检测: 拉不到更新 · 稍后再试"; }
+                            else if(lastSeen.length()==0){ msg="我的 GitHub 最新 "+r.tag+" · 首次检测 (点右下更新即可安装)"; }
+                            else if(r.tag.equals(lastSeen)){ msg="我的 GitHub 最新 "+r.tag+" · 已是最新 (非官方更新)"; }
+                            else { msg="我的 GitHub 最新 "+r.tag+" · 新于本地 "+lastSeen+" · 可更新"; }
                             Log.i(TAG,"checkReport → "+msg);
                             android.widget.Toast.makeText(host,msg,android.widget.Toast.LENGTH_LONG).show();
                         }});
@@ -312,7 +312,7 @@ public class KsnUpdater {
     private static boolean panelTick(final Activity a, final View root, int tick, boolean allowContentFallback){
         try{
             if(a==null||a.isFinishing()) return false;
-            if(tick>=12) { Log.i(TAG,"aboutPanel 12 次 没 找 到 更 新 卡 → 放 弃"); return false; }
+            if(tick>=12) { Log.i(TAG,"aboutPanel 12 次没找到更新卡 → 放弃"); return false; }
             final View[] slot=new View[1];
             // 精 准 路: 按 id 找 二 维 码 (ivQrcode) → GONE 它 所 在 的 整 张 卡 (cvDownload), 不 动 别 的 卡
             slot[0]=findQrCard(a, root);
@@ -372,14 +372,14 @@ public class KsnUpdater {
     }
     private static boolean upgCardText(String s){
         // 只 匹 配 "更 新 下 载" 家 族 + 官 网 链 接; 不 匹 配 "正 式 版 / 内 测 版" 单 独 行 (那 是 版 本 卡 标 签, 不 能 误 伤)
-        return s.equals("更 新 下 载")||s.equals("更新下载")||s.equals("内 测 版 更 新 下 载")||s.equals("内测版更新下载")
-          ||s.equals("正 式 版 更 新 下 载")||s.equals("正式版更新下载")||s.contains("app.chaoxing.com");
+        return s.equals("更新下载")||s.equals("更新下载")||s.equals("内测版更新下载")||s.equals("内测版更新下载")
+          ||s.equals("正式版更新下载")||s.equals("正式版更新下载")||s.contains("app.chaoxing.com");
     }
     /** 面 板 本 体 构 建 + 挂 载: 优 先 把 原 "更 新 下 载" 卡 片 (cvDownload/MaterialCardView) 的 内 容 整 个 换 成 我 的 面 板
      *  (卡 片 壳 保 留 → 原 位 置 原 白 底, 不 会 乱 跑 位 置); 卡 片 找 不 到 且 允 许 兜 底 → 内 容 区 顶 部. 同 树 已 挂 过 就 跳 过. */
     private static void panelInsert(final Activity a, View slotView, boolean allowContentFallback, View scope){
             // 去 重: 同 一 视 图 树 只 挂 一 次
-            if(scope instanceof android.view.ViewGroup && hasKsnPanel((android.view.ViewGroup)scope)){ Log.i(TAG,"aboutPanel 已 挂 过 → 跳 过 重 复"); return; }
+            if(scope instanceof android.view.ViewGroup && hasKsnPanel((android.view.ViewGroup)scope)){ Log.i(TAG,"aboutPanel 已挂过 → 跳过重复"); return; }
             final TextView title=new TextView(a); title.setText("KSN · 更新下载");
             title.setTextColor(0xFF10203A); title.setTextSize(18); title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             title.setPadding(0,0,0,dp(a,4));
@@ -411,7 +411,7 @@ public class KsnUpdater {
                 host.addView(row, new android.widget.LinearLayout.LayoutParams(-1, -2));
                 slotView.setVisibility(View.VISIBLE);   // 卡 片 壳 恢 复 显 示 → 白 底 卡 里 装 我 的 面 板
                 slotView.setTag("KSN_UPD_PANEL");
-                Log.i(TAG,"aboutPanel 已 替 换 更 新 下 载 卡 内 容 → "+slotView.getClass().getSimpleName());
+                Log.i(TAG,"aboutPanel 已替换更新下载卡内容 → "+slotView.getClass().getSimpleName());
             } else if(allowContentFallback){
                 try{
                     View content=a.findViewById(android.R.id.content);
@@ -424,7 +424,7 @@ public class KsnUpdater {
                         panel.setTag("KSN_UPD_PANEL");
                         ((android.view.ViewGroup)content).addView(panel, new android.widget.FrameLayout.LayoutParams(-1, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
                     }
-                    Log.i(TAG,"aboutPanel 原 卡 未 找 到 → 放 content 区");
+                    Log.i(TAG,"aboutPanel 原卡未找到 → 放 content 区");
                 }catch(Throwable x){}
             }
             final Release[] rr=new Release[1];
@@ -511,8 +511,8 @@ public class KsnUpdater {
     public static void showTest(Activity host){
         try{
             Release f=new Release(); f.tag="v测试"; f.apkUrl="";
-            StringBuilder sb=new StringBuilder("更 新 说 明 (测 试 长 文 本):\n");
-            for(int i=0;i<40;i++){ sb.append("· 修 复 项 ").append(i+1).append(" · 优 化 性 能 与 稳 定 性 · 兼 容 更 多 机 型 与 系 统 版 本 · 修 改 已 知 问 题 提 升 相 题 速 度 与 准 确 率\n"); }
+            StringBuilder sb=new StringBuilder("更新说明 (测试长文本):\n");
+            for(int i=0;i<40;i++){ sb.append("· 修复项 ").append(i+1).append(" · 优化性能与稳定性 · 兼容更多机型与系统版本 · 修改已知问题提升相题速度与准确率\n"); }
             f.notes=sb.toString();
             showUpdate(host, f, new JSONObject(), false);
         }catch(Throwable t){ Log.w(TAG,"showTest err "+t); }
@@ -548,7 +548,7 @@ public class KsnUpdater {
                   }catch(Throwable x){}
                 }
                 if(r.notes==null||r.notes.trim().length()==0){
-                  r.notes="更 新 到 "+r.tag+"\n· 自 动 答 题 / 签 到 / 后 台 保 活 稳 定 性 优 化\n· 完 整 更 新 日 志 见 GitHub release 页 面";
+                  r.notes="更新到 "+r.tag+"\n· 自动答题 / 签到 / 后台保活稳定性优化\n· 完整更新日志见 GitHub release 页面";
                 }
                 JSONArray a=o.optJSONArray("assets");
                 if(a!=null){ for(int i=0;i<a.length();i++){ JSONObject x=a.optJSONObject(i);
@@ -598,14 +598,14 @@ public class KsnUpdater {
                         os.close(); is.close(); c.disconnect();
                         if(prog!=null) prog.on(tot, tot, u);
                         // 完 整 性: 总 大 小 已 知 就 必 须 下 满, 否 则 中 途 断 流 → 换 源
-                        if(total>0 && tot!=total){ Log.w(TAG,"下 载 不 完 整 "+tot+"/"+total+" src#"+si+" → 换 源"); continue; }
+                        if(total>0 && tot!=total){ Log.w(TAG,"下载不完整 "+tot+"/"+total+" src#"+si+" → 换源"); continue; }
                         if(tot>100_000) return null;   // 成 功
                     }
                     c.disconnect();
-                }catch(Throwable t){ Log.w(TAG,"下 载 src#"+si+" 断/慢: "+t+" → 换 源"); try{ if(c!=null)c.disconnect(); }catch(Throwable x){} }
+                }catch(Throwable t){ Log.w(TAG,"下载 src#"+si+" 断/慢: "+t+" → 换源"); try{ if(c!=null)c.disconnect(); }catch(Throwable x){} }
             }
         }
-        return "下 载 失 败 (网 络 不 稳, 请 稍 后 重 试)";
+        return "下载失败 (网络不稳, 请稍后重试)";
     }
     private interface Prog{ void on(long done, long total, String via); }
     // APK 就 是 ZIP, 正 常 包 尾 部 有 「中 央 目 录 尾」(EOCD, 魔 数 50 4B 05 06, 最 多 64KB 注 释 域).
@@ -634,8 +634,8 @@ public class KsnUpdater {
                 byte[] buf=new byte[1<<20]; int r; while((r=ins.read(buf))>0) outs.write(buf,0,r); outs.close(); ins.close();
                 if(ex.length()==f.length()) share=ex;
             }
-        }catch(Throwable t){ Log.w(TAG,"installUri 外 部 拷 贝 失 败: "+t); }
-        Log.i(TAG,"installUri 分 享 文 件 ="+share.getAbsolutePath()+" ("+(share.length()/1048576)+" MB)");
+        }catch(Throwable t){ Log.w(TAG,"installUri 外部拷贝失败: "+t); }
+        Log.i(TAG,"installUri 分享文件 ="+share.getAbsolutePath()+" ("+(share.length()/1048576)+" MB)");
         try{
             Class<?> c=Class.forName("androidx.core.content.FileProvider");
             java.lang.reflect.Method m=c.getMethod("getUriForFile", Context.class, String.class, File.class);

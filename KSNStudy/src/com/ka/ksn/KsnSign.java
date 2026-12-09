@@ -199,12 +199,12 @@ public class KsnSign {
     String form="code="+urlenc(code==null?"":code)+"&clientip=&appType=15";
     String url=BASE+"/widget/sign/pcStuSignController/checkSignCode";
     String r=http(ctx,"POST",url,form,cookieHeader(ctx));
-    if(r==null||r.length()==0) return "接 口 无 返 回 · 用 「重 取 签 到 码」 或 等 自 动 捕 获";
+    if(r==null||r.length()==0) return "接口无返回 · 用「重取签到码」或等自动捕获";
     String t=r.trim();
     if(t.startsWith("<")){
       // 500 HTML (tengine) → 不 把 HTML 吐 给 用 户, 给 可 操 作 提 示
       String cached=loadSignCode(ctx);
-      return "校 验 接 口 返 回 错 误 (500 HTML) · "+(cached.length()>0?"已 有 缓 存 签 到 码, 签 到 页 会 自 动 填":"点 「重 取 签 到 码」 或 打 开 课 程 后 台 让 KSN 自 动 捕 获");
+      return "校验接口返回错误 (500 HTML) · "+(cached.length()>0?"已有缓存签到码, 签到页会自动填":"点「重取签到码」或打开课程后台让 KSN 自动捕获");
     }
     return r.length()>160?r.substring(0,160):r;
   }
@@ -231,12 +231,12 @@ public class KsnSign {
   public static String signCodeLine(Context ctx){
     try{
       String code=loadSignCode(ctx);
-      if(code.length()==0) return "未 捕 获 · 打 开 课 程 签 到 后 台 KSN 自 动 获 取, 或 点 「重 取 签 到 码」";
+      if(code.length()==0) return "未捕获 · 打开课程签到后台 KSN 自动获取, 或点「重取签到码」";
       String raw=KsnConfig.load(ctx); JSONObject o=new JSONObject(raw);
       String src=o.optString("ksnSignCodeSrc",""); long at=o.optLong("ksnSignCodeAt",0);
       String ts="";
       if(at>0){ java.text.SimpleDateFormat f=new java.text.SimpleDateFormat("MM-dd HH:mm"); ts=" · "+f.format(new java.util.Date(at*1000L)); }
-      return code+" · "+(src.length()>0?src:"缓 存")+ts;
+      return code+" · "+(src.length()>0?src:"缓存")+ts;
     }catch(Throwable t){ return loadSignCode(ctx); }
   }
   /** signDetail 单 条 取 码: POST /newsign/signDetail (逆 向 "随 地 大 小 签" ChaoxingQRCodeSigner).
@@ -247,7 +247,7 @@ public class KsnSign {
       if(activePrimaryId<=0) return "";
       String form="activePrimaryId="+activePrimaryId+"&appType=15&msg=";
       String resp=http(ctx,"POST",BASE+"/newsign/signDetail?clientip=&appType=15",form,ck);
-      if(resp==null||resp.length()==0||resp.trim().startsWith("<")){ Log.i(TAG,"signDetail apid="+activePrimaryId+" 无 效 返 回"); return ""; }
+      if(resp==null||resp.length()==0||resp.trim().startsWith("<")){ Log.i(TAG,"signDetail apid="+activePrimaryId+" 无效返回"); return ""; }
       JSONObject root=new JSONObject(resp);
       String[] paths={null,"data","result"};
       for(int i=0;i<paths.length;i++){
@@ -256,7 +256,7 @@ public class KsnSign {
         String c=o.optString("signCode","");
         if(c.length()>=1){
           String old=loadSignCode(ctx);
-          cacheSignCode(ctx, c, "api-signDetail"); Log.i(TAG,"signDetail apid="+activePrimaryId+" → 签 到 码 '"+c+"'");
+          cacheSignCode(ctx, c, "api-signDetail"); Log.i(TAG,"signDetail apid="+activePrimaryId+" → 签到码 '"+c+"'");
           if(!c.equals(old)){
             // 码 变 了 (老 师 每 次 重 设) → 弹 通 知, 通 知 里 就 写 这 个 码 (挂 后 台 也 收 到, 灵 活 不 阻 塞)
             try{ com.ka.ksn.KsnNotify.post(ctx, "KSN 签到码", "当前签到码: "+c+" · 后台已自动用它签到"); }catch(Throwable t){}
@@ -264,7 +264,7 @@ public class KsnSign {
           return c;
         }
       }
-      Log.i(TAG,"signDetail apid="+activePrimaryId+" 响 应 无 signCode ("+resp.length()+")");
+      Log.i(TAG,"signDetail apid="+activePrimaryId+" 响应无 signCode ("+resp.length()+")");
       return "";
     }catch(Throwable t){ Log.i(TAG,"signDetail err "+t.getMessage()); return ""; }
   }
@@ -319,12 +319,12 @@ public class KsnSign {
     boolean useLock=KsnAgnes.load(ctx).signUseLockLoc;   // 开 关: 定 位 签 到 走 不 走 KSN 锁 定 坐 标
     if(!useLock) loc="";
     boolean mock=useLock;
-    Log.i(TAG,"signAll: useLockLoc="+useLock+" 坐 标 '"+(loc.length()>0?loc:"(真 实 定 位, 不 注 入)")+"' · mock=" + mock);
+    Log.i(TAG,"signAll: useLockLoc="+useLock+" 坐标 '"+(loc.length()>0?loc:"(真实定位, 不注入)")+"' · mock=" + mock);
     String ck=cookieHeader(ctx);
-    if(ck.length()==0){ Log.i(TAG,"signAll: 无 会话 cookie (未 登录 学习通?)"); return "no-session"; }
+    if(ck.length()==0){ Log.i(TAG,"signAll: 无会话 cookie (未登录学习通?)"); return "no-session"; }
     String listResp=listActives(ctx);
     if(listResp==null || listResp.length()==0 || listResp.trim().startsWith("<")){
-      Log.i(TAG,"signAll: 活 动 列 表 接 口 返 回 非 JSON (前 80: "+(listResp==null?"null":listResp.substring(0,Math.min(80,listResp.length())))+") → 会 话 失 效/登 录 态 不 足/风 控 拦");
+      Log.i(TAG,"signAll: 活动列表接口返回非 JSON (前 80: "+(listResp==null?"null":listResp.substring(0,Math.min(80,listResp.length())))+") → 会话失效/登录态不足/风控拦");
       return "html-blocked";
     }
     int signed=0, already=0, err=0;
@@ -333,7 +333,7 @@ public class KsnSign {
       JSONArray recs=root.optJSONArray("records");
       if(recs==null) recs=root.optJSONArray("list");
       if(recs==null){ JSONObject d=root.optJSONObject("data"); if(d!=null) recs=d.optJSONArray("records"); if(recs==null&&d!=null) recs=d.optJSONArray("list"); }
-      if(recs==null){ Log.i(TAG,"signAll: 未 解析 到 活动 列表 resp="+listResp.length()); return "no-actives"; }
+      if(recs==null){ Log.i(TAG,"signAll: 未解析到活动列表 resp="+listResp.length()); return "no-actives"; }
       long uid=sessionUid();
       for(int i=0;i<recs.length();i++){
         JSONObject r=recs.getJSONObject(i);
@@ -437,9 +437,9 @@ public class KsnSign {
   public static String signOut(Context ctx){
     try{
       String r=http(ctx,"GET",BASE+"/v2/apis/active/student/activelist?fid=0&showNotStartedActive=1",null,cookieHeader(ctx));
-      if(r==null||r.trim().startsWith("<")) return "无 签 退 活 动 或 会 话 失 效";
+      if(r==null||r.trim().startsWith("<")) return "无签退活动或会话失效";
       JSONObject root=new JSONObject(r); JSONObject d=root.optJSONObject("data"); if(d!=null) root=d;
-      JSONArray list=root.optJSONArray("activeList"); if(list==null) list=root.optJSONArray("records"); if(list==null) return "无 签 退 活 动";
+      JSONArray list=root.optJSONArray("activeList"); if(list==null) list=root.optJSONArray("records"); if(list==null) return "无签退活动";
       StringBuilder s=new StringBuilder();
       for(int i=0;i<list.length();i++){
         JSONObject a=list.optJSONObject(i); if(a==null) continue;
@@ -449,10 +449,10 @@ public class KsnSign {
         String res=sign(ctx,apid,cid,clid,uid,loadLocation(ctx),true,null,null,null);
         s.append(a.optString("activeName","")).append(" → ").append(res).append(" | ");
       }
-      if(s.length()==0) return "无 可 签 退 活 动";
+      if(s.length()==0) return "无可签退活动";
       Log.i(TAG,"signOut "+s);
       return s.toString();
-    }catch(Throwable t){ return "签 退 err:"+t; }
+    }catch(Throwable t){ return "签退 err:"+t; }
   }
   private static String readAll(InputStream is){ if(is==null) return "";
     try{ BufferedReader r=new BufferedReader(new InputStreamReader(is,"UTF-8")); StringBuilder b=new StringBuilder(); String l;

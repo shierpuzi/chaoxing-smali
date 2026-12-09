@@ -40,7 +40,7 @@ public class KsnSettingsActivity extends Activity {
     private final int REQ_FACE=7771;
     private final int REQ_CAM=7772;
     private java.io.File camFile=null;
-    private static final String[] VISOPTS={"跟 文本 模型 一致","自定义 视觉 模型"};
+    private static final String[] VISOPTS={"跟文本模型一致","自定义视觉模型"};
 
     @Override protected void onCreate(Bundle b){
         super.onCreate(b);
@@ -75,7 +75,7 @@ public class KsnSettingsActivity extends Activity {
         addHero();
 
         // ---------- 双桥 实 时 监 测 (答 题 通 道: JSI kaKsnBridge + 二 路 ksnmsg) ----------
-        addSection("双 桥 监 测 (答 题 通 道)");
+        addSection("双桥监测 (答题通道)");
         LinearLayout bcard=addCard();
         bridgeStatusRow=new TextView(this); bridgeStatusRow.setTextColor(0xFF444444); bridgeStatusRow.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
         bridgeStatusRow.setPadding(dp(15),dp(10),dp(15),dp(4));
@@ -85,7 +85,7 @@ public class KsnSettingsActivity extends Activity {
         bridgeTip.setPadding(dp(15),0,dp(15),dp(6));
         bridgeTip.setText("实时监测: 掉了自动重建; JSI+ksnmsg 双路互备, 挂机/切页也不断");
         bcard.addView(bridgeTip, lp(-1,-2,0));
-        addButton(bcard,"重 建 双 桥 (强 制 重 注 册 + 页 面 重 绑)", new View.OnClickListener(){ @Override public void onClick(View v){
+        addButton(bcard,"重建双桥 (强制重注册 + 页面重绑)", new View.OnClickListener(){ @Override public void onClick(View v){
             final String r=com.ka.ksn.KsnInject.rebuildBridges();
             Toast.makeText(KsnSettingsActivity.this, r, Toast.LENGTH_LONG).show();
             refreshBridgeRow();
@@ -121,22 +121,22 @@ public class KsnSettingsActivity extends Activity {
         // ---------- 模型 ----------
         addSection("模型");
         LinearLayout mcard=addCard();
-        addText(mcard,"API 基址 (填 到 /v1, 后 缀 自 动 拼)","endpoint");
+        addText(mcard,"API 基址 (填到 /v1, 后缀自动拼)","endpoint");
         addModeSpin(mcard);
         addText(mcard,"API Key","apiKey");
-        addText(mcard,"文本 模型","model");
-        addSpin(mcard,"视觉 模型","visionSpin", VISOPTS, 0, "visionOpt");
-        addText(mcard,"自定义 视觉 模型 名","visionModel");
-        addSwitch(mcard,"支持 视觉 模型","vision");
+        addText(mcard,"文本模型","model");
+        addSpin(mcard,"视觉模型","visionSpin", VISOPTS, 0, "visionOpt");
+        addText(mcard,"自定义视觉模型名","visionModel");
+        addSwitch(mcard,"支持视觉模型","vision");
         // 数值 参 数 改 成 自 填 输 入 框 (滑 块 划 不 到 刁 钻 值); 只 maxBatch 留 滑 块
-        addText(mcard,"上下文 容量 (token, 自 填)","contextWindow");
-        addText(mcard,"单次 最大 输出 Token (自 填)","maxTokens");
+        addText(mcard,"上下文容量 (token, 自填)","contextWindow");
+        addText(mcard,"单次最大输出 Token (自填)","maxTokens");
         sbBatch=addSeek(mcard,"maxBatch","maxBatch",1,100,1f,"批");
         // 模型 工具 (读 当前 endpoint/key/model 实时 探测, 不 写 新 凭据)
-        addButton(mcard,"测试 模型 连接", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("连接", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testConnection(KsnSettingsActivity.this); } }); } });
-        addButton(mcard,"获取 模型 列表 → 选 一 个", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("模型列表", new ProbeTask(){ @Override public String run(){ return KsnAgnes.listModels(KsnSettingsActivity.this); } }, true, false); } });
-        addButton(mcard,"获取 该 模型 支持 的 思考 档位", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("思考档位", new ProbeTask(){ @Override public String run(){ return KsnAgnes.probeThinking(KsnSettingsActivity.this); } }, false, true); } });
-        addButton(mcard,"测试 视觉 分析 (人脸照 / 内置 图)", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("视觉", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testVision(KsnSettingsActivity.this, visionTestB64()); } }); } });
+        addButton(mcard,"测试模型连接", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("连接", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testConnection(KsnSettingsActivity.this); } }); } });
+        addButton(mcard,"获取模型列表 → 选一个", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("模型列表", new ProbeTask(){ @Override public String run(){ return KsnAgnes.listModels(KsnSettingsActivity.this); } }, true, false); } });
+        addButton(mcard,"获取该模型支持的思考档位", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("思考档位", new ProbeTask(){ @Override public String run(){ return KsnAgnes.probeThinking(KsnSettingsActivity.this); } }, false, true); } });
+        addButton(mcard,"测试视觉分析 (人脸照 / 内置图)", new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("视觉", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testVision(KsnSettingsActivity.this, visionTestB64()); } }); } });
         // ---------- 题库 (免费库 + 付费库卡密池; 题库优先, 大模型兜底) ----------
         addSection("题库 (命中直接给答案 · 不用模型 · 不耗额度)");
         LinearLayout tcard=addCard();
@@ -178,22 +178,22 @@ public class KsnSettingsActivity extends Activity {
         LinearLayout acard=addCard();
         addSwitch(acard,"考试","autoExam");
         addSwitch(acard,"作业","autoWork");
-        addSwitch(acard,"随堂 练习","autoQuiz");
-        addSwitch(acard,"自动 交卷","autoSubmit");
+        addSwitch(acard,"随堂练习","autoQuiz");
+        addSwitch(acard,"自动交卷","autoSubmit");
         // 自动翻页默认关。开着的坏处很具体：
         //   · 一屏多题的卷子会跳过还没答的题
         //   · 翻页后页面重排，排队中的点击会落到新页面的选项上，把下一题点乱
-        addSwitch(acard,"自动 翻 到 下 一 题 (默 认 关, 建 议 保 持 关 闭)","autoNext");
-        addSwitch(acard,"串联 作业 (一 套 交 完 自 动 回 列 表 开 下 一 套 未 做 的)","chainWork");
-        addSwitch(acard,"切屏 脱敏 (贴屏 不 上报)","focusPin");
-        addSwitch(acard,"识别 元素 自动 答题","elementAutoAnswer");
-        addSwitch(acard,"AI 复查 (交卷 前 再 验 一 遍)","aiRecheck");
-        addSwitch(acard,"深度 思考 (关=更 快)","deepThink");
-        addSwitch(acard,"连贯 上下文 (开=连 贯 答; 关=每 题 独 立 不 存 上 下 文)","continuousCtx");
-        addSwitch(acard,"后台 自动 作答 并 提交 (学 习通 退 后 台 也 继 续 答+交)","bgAutoSubmit");
-        addSwitch(acard,"交 卷 完 成 后 自 动 后 退 (回 学 习通 列 表, 免 卡 死 退 不 出)","autoBack");
-        addSwitch(acard,"屏 幕 常 亮 挂 机 (KSN 答 题 时 不 熄 屏, 最 可 靠)","keepScreenOn");
-        addSwitch(acard,"熄 屏 保 活 (CPU 唤 起 锁, 尽 力 防 杀; VIVO 需 配 合 电池 白 名 单)","bgKeepAwake");
+        addSwitch(acard,"自动翻到下一题 (默认关, 建议保持关闭)","autoNext");
+        addSwitch(acard,"串联作业 (一套交完自动回列表开下一套未做的)","chainWork");
+        addSwitch(acard,"切屏脱敏 (贴屏不上报)","focusPin");
+        addSwitch(acard,"识别元素自动答题","elementAutoAnswer");
+        addSwitch(acard,"AI 复查 (交卷前再验一遍)","aiRecheck");
+        addSwitch(acard,"深度思考 (关=更快)","deepThink");
+        addSwitch(acard,"连贯上下文 (开=连贯答; 关=每题独立不存上下文)","continuousCtx");
+        addSwitch(acard,"后台自动作答并提交 (学习通退后台也继续答+交)","bgAutoSubmit");
+        addSwitch(acard,"交卷完成后自动后退 (回学习通列表, 免卡死退不出)","autoBack");
+        addSwitch(acard,"屏幕常亮挂机 (KSN 答题时不熄屏, 最可靠)","keepScreenOn");
+        addSwitch(acard,"熄屏保活 (CPU 唤起锁, 尽力防杀; VIVO 需配合电池白名单)","bgKeepAwake");
         // 思考 档位 (reasoning): 内联 行, 拿 到 value view 好 实时 刷新 (探 到 档位 后 可 改)
         LinearLayout rr=new LinearLayout(this); rr.setOrientation(LinearLayout.HORIZONTAL); rr.setGravity(Gravity.CENTER_VERTICAL); rr.setPadding(dp(15),dp(14),dp(15),dp(14));
         TextView rt=new TextView(this); rt.setText("当前思考档位 (low/medium/high/max)"); rt.setTextColor(0xFF222222); rt.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
@@ -202,23 +202,23 @@ public class KsnSettingsActivity extends Activity {
         reasoningView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE); reasoningView.setMaxLines(1);
         reasoningView.setText(reasoningVal());
         LinearLayout.LayoutParams rvp=new LinearLayout.LayoutParams(0,-2,1f); rvp.leftMargin=dp(10); rr.addView(reasoningView, rvp);
-        rr.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View x){ openTextDlg("当 前 思考 档 位 (可 手 输 low/medium/high/max)","reasoning",reasoningView); } });
+        rr.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View x){ openTextDlg("当前思考档位 (可手输 low/medium/high/max)","reasoning",reasoningView); } });
         rr.setFocusable(false); rr.setFocusableInTouchMode(false);
         acard.addView(rr, lp(-1,-2,0));
         acard.addView(divider());
-        addText(acard,"可 用 思考 档位 (逗号 分, 可 自 己 加 low/medium/high/max)","reasoningLevels");
+        addText(acard,"可用思考档位 (逗号分, 可自己加 low/medium/high/max)","reasoningLevels");
         addSpeedSpin(acard);
         addSection("签到 (随地签)");
         LinearLayout scard=addCard();
-        addSwitch(scard,"自动 签到 (进 签到 页/课程 后台 补 签)","autoSign");
-        addSwitch(scard,"定位 签到 走 KSN 锁 定 坐 标 (关=真 实 定 位, 不 注 入)","signUseLockLoc");
-        addSwitch(scard,"绕过 定位 校验 (异地 也 能 签)","signMock");
-        addSwitch(scard,"签 到 码 自 动 (后 台 获 取/捕 获 + 自 动 填 写)","signCodeAuto");
-        addSwitch(scard,"自 动 补 签 (过 期/缺 签 时 后 台 自 动 点 补 签)","signAutoMakeup");
-        addSwitch(scard,"二 维 码 签 到 (刷 新 生 成 enc; 需 教 室 大 屏 码)","qrSign");
-        addSwitch(scard,"拍 照 签 到 (超 星 云 盘 上 传; 部 分 需 真 机)","photoSign");
-        addSwitch(scard,"签 退 (自 动 签 退 活 动)","signOut");
-        addText(scard,"签到 位置 (锁定 坐标)","signLoc");
+        addSwitch(scard,"自动签到 (进签到页/课程后台补签)","autoSign");
+        addSwitch(scard,"定位签到走 KSN 锁定坐标 (关=真实定位, 不注入)","signUseLockLoc");
+        addSwitch(scard,"绕过定位校验 (异地也能签)","signMock");
+        addSwitch(scard,"签到码自动 (后台获取/捕获 + 自动填写)","signCodeAuto");
+        addSwitch(scard,"自动补签 (过期/缺签时后台自动点补签)","signAutoMakeup");
+        addSwitch(scard,"二维码签到 (刷新生成 enc; 需教室大屏码)","qrSign");
+        addSwitch(scard,"拍照签到 (超星云盘上传; 部分需真机)","photoSign");
+        addSwitch(scard,"签退 (自动签退活动)","signOut");
+        addText(scard,"签到位置 (锁定坐标)","signLoc");
         signCodeRow=new TextView(this); signCodeRow.setTextColor(0xFF444444); signCodeRow.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
         signCodeRow.setText("签到码 (自动获取/缓存): "+com.ka.ksn.KsnSign.signCodeLine(this));
         signCodeRow.setPadding(dp(15),dp(10),dp(15),dp(10)); signCodeRow.setBackgroundColor(0x00000000);
@@ -234,7 +234,7 @@ public class KsnSettingsActivity extends Activity {
               }}).setNegativeButton("关闭",null).show();
         }});
         scard.addView(srow, lp(-1,-2,0));
-        addButton(scard,"重 取 签 到 码 (从 签 到 任 务 列 表 获 取)", new View.OnClickListener(){ @Override public void onClick(View v){
+        addButton(scard,"重取签到码 (从签到任务列表获取)", new View.OnClickListener(){ @Override public void onClick(View v){
             new Thread(new Runnable(){ @Override public void run(){
                 final String c=com.ka.ksn.KsnSign.fetchSignCodeFromList(KsnSettingsActivity.this);
                 runOnUiThread(new Runnable(){ @Override public void run(){
@@ -243,31 +243,31 @@ public class KsnSettingsActivity extends Activity {
                 }});
             }}).start();
         }});
-        addSwitch(scard,"人脸 签到 (上传 人脸)","faceSign");
-        addSwitch(scard,"手势 签到 (记住 图案 自动 画)","signGesture");
-        addButton(scard,"画 手 势 (九 点 画 一 遍, 以 后 自 动 代 画)", new View.OnClickListener(){ @Override public void onClick(View v){ openGestureLearn(); } });
+        addSwitch(scard,"人脸签到 (上传人脸)","faceSign");
+        addSwitch(scard,"手势签到 (记住图案自动画)","signGesture");
+        addButton(scard,"画手势 (九点画一遍, 以后自动代画)", new View.OnClickListener(){ @Override public void onClick(View v){ openGestureLearn(); } });
         faceCount=new TextView(this); faceCount.setTextColor(0xFF444444); faceCount.setTextSize(TypedValue.COMPLEX_UNIT_SP,13);
         faceCount.setText("已存人脸照: "+com.ka.ksn.KsnFace.count(this));
         faceCount.setPadding(dp(15),dp(10),dp(15),dp(10)); faceCount.setBackgroundColor(0x00000000);
         scard.addView(faceCount, lp(-1,-2,0));
-        addButton(scard,"地图 选 坐标 (点 地图 锁定)", new View.OnClickListener(){ @Override public void onClick(View v){ openLoc(); } });
-        addButton(scard,"拍/选 人脸 照 · 自动 存 进 应用", new View.OnClickListener(){ @Override public void onClick(View v){ pickFace(); } });
-        addButton(scard,"选 哪 张 人脸 照 当 签到 候选 (多 候选)", new View.OnClickListener(){ @Override public void onClick(View v){ pickFaceDefault(); } });
-        addButton(scard,"立即 签到", new View.OnClickListener(){ @Override public void onClick(View v){ doSignAll(); } });
-        addButton(scard,"校验 签到码", new View.OnClickListener(){ @Override public void onClick(View v){ doCheckCode(); } });
+        addButton(scard,"地图选坐标 (点地图锁定)", new View.OnClickListener(){ @Override public void onClick(View v){ openLoc(); } });
+        addButton(scard,"拍/选人脸照 · 自动存进应用", new View.OnClickListener(){ @Override public void onClick(View v){ pickFace(); } });
+        addButton(scard,"选哪张人脸照当签到候选 (多候选)", new View.OnClickListener(){ @Override public void onClick(View v){ pickFaceDefault(); } });
+        addButton(scard,"立即签到", new View.OnClickListener(){ @Override public void onClick(View v){ doSignAll(); } });
+        addButton(scard,"校验签到码", new View.OnClickListener(){ @Override public void onClick(View v){ doCheckCode(); } });
 
         // 自 动 重 登 (被 顶 号 后 自 动 填 账 号/密 码 点 登 录)
-        addSection("自 动 重 登 (被 顶 后 自 动 回 来)");
+        addSection("自动重登 (被顶后自动回来)");
         LinearLayout relcard=addCard();
-        addSwitch(relcard,"被 踢 后 自 动 重 新 登 录","autoRelogin");
-        addText(relcard,"登 录 账 号 (手 机/学 号)","loginAccount");
-        addText(relcard,"登 录 密 码","loginPassword");
-        addSwitch(relcard,"同 时 保 留 当 前 登 录/配 置 不 清 (更 新 也 不 清)","keepSession");
+        addSwitch(relcard,"被踢后自动重新登录","autoRelogin");
+        addText(relcard,"登录账号 (手机/学号)","loginAccount");
+        addText(relcard,"登录密码","loginPassword");
+        addSwitch(relcard,"同时保留当前登录/配置不清 (更新也不清)","keepSession");
 
         // 后 台 保 护 (超 强 后 台 自 动 化: 电 池 不 优 化 + 自 启 / 后 台 活 动)
-        addSection("后 台 保 护 (电 池/自 启)");
+        addSection("后台保护 (电池/自启)");
         LinearLayout bgcard=addCard();
-        addButton(bgcard,"后 台 增 强 (忽 略 电 池 优 化 + 打 开 电 池/自 启 设 置)", new View.OnClickListener(){ @Override public void onClick(View v){ enhanceBackground(); } });
+        addButton(bgcard,"后台增强 (忽略电池优化 + 打开电池/自启设置)", new View.OnClickListener(){ @Override public void onClick(View v){ enhanceBackground(); } });
 
         // 保存
         TextView save=new TextView(this); save.setText("保存配置"); save.setTextColor(Color.WHITE);
@@ -352,18 +352,18 @@ public class KsnSettingsActivity extends Activity {
         // 两 个 快 捷 测 试 chip (浅 玻 璃 药 丸, 深 色 字)
         LinearLayout chips=new LinearLayout(this); chips.setOrientation(LinearLayout.HORIZONTAL); chips.setPadding(0,dp(10),0,0);
         h.addView(chips);
-        TextView c1=chip("⚡ 测 连 接");
+        TextView c1=chip("⚡ 测连接");
         c1.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("连接", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testConnection(KsnSettingsActivity.this); } }); } });
         chips.addView(c1, lp(-2,-2,0));
-        TextView c2=chip("👁 测 视 觉");
+        TextView c2=chip("👁 测视觉");
         LinearLayout.LayoutParams c2p=lp(-2,-2,0); c2p.leftMargin=dp(6);
         c2.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ runProbe("视觉", new ProbeTask(){ @Override public String run(){ return KsnAgnes.testVision(KsnSettingsActivity.this, visionTestB64()); } }); } });
         chips.addView(c2, c2p);
-        TextView c3=chip("▶ 测 弹 窗");
+        TextView c3=chip("▶ 测弹窗");
         LinearLayout.LayoutParams c3p=lp(-2,-2,0); c3p.leftMargin=dp(6);
         c3.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ com.ka.ksn.KsnUpdater.showTest(KsnSettingsActivity.this); } });
         chips.addView(c3, c3p);
-        TextView c4=chip("⟳ 检 测 更 新");
+        TextView c4=chip("⟳ 检测更新");
         LinearLayout.LayoutParams c4p=lp(-2,-2,0); c4p.leftMargin=dp(6);
         c4.setOnClickListener(new View.OnClickListener(){ @Override public void onClick(View v){ com.ka.ksn.KsnUpdater.checkReport(KsnSettingsActivity.this); Toast.makeText(KsnSettingsActivity.this,"检测中 · 拉我的 GitHub release (国内镜像/直连), 结果稍后弹出",Toast.LENGTH_SHORT).show(); } });
         chips.addView(c4, c4p);
@@ -454,7 +454,7 @@ public class KsnSettingsActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(10),dp(15),dp(10));
         TextView t=new TextView(this); t.setText("接入模式"); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
         row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
-        final String[] labels={"Chat Completions (OpenAI 标 准)","AI Responses"};
+        final String[] labels={"Chat Completions (OpenAI 标准)","AI Responses"};
         final String[] vals={"chat","responses"};
         final Spinner sp=new Spinner(this); sp.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, labels));
         LinearLayout.LayoutParams spLp=new LinearLayout.LayoutParams(0,dp(44),1f); spLp.leftMargin=dp(10);
@@ -507,7 +507,7 @@ public class KsnSettingsActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(dp(15),dp(10),dp(15),dp(10));
         TextView t=new TextView(this); t.setText("答题速度"); t.setTextColor(0xFF222222); t.setTextSize(TypedValue.COMPLEX_UNIT_SP,15);
         row.addView(t, new LinearLayout.LayoutParams(0,-2,1f));
-        final String[] OPTS={"慢 (≈5 秒/题) · 防 感 知","中 (≈2 秒/题)","快 (≈1 秒/题) · 最 快"};
+        final String[] OPTS={"慢 (≈5 秒/题) · 防感知","中 (≈2 秒/题)","快 (≈1 秒/题) · 最快"};
         final String[] VALS={"slow","normal","fast"};
         final Spinner sp=new Spinner(this); sp.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_spinner_item, OPTS));
         LinearLayout.LayoutParams spLp=new LinearLayout.LayoutParams(0,dp(44),1f); spLp.leftMargin=dp(10);
@@ -680,7 +680,7 @@ public class KsnSettingsActivity extends Activity {
                     o.put("gesture", gj.toString()); o.put("signGesture", true);
                     KsnConfig.save(KsnSettingsActivity.this, o.toString());
                     dlg.dismiss();
-                    StringBuilder sb=new StringBuilder("顺 序 ");
+                    StringBuilder sb=new StringBuilder("顺序 ");
                     for(int k=0;k<nseq[0];k++) sb.append(seq[k]+1).append("→");
                     Toast.makeText(KsnSettingsActivity.this,"手势已记住 "+sb+" · 每次手势签到自动代画完提交",Toast.LENGTH_LONG).show();
                 }catch(Throwable t2){ Toast.makeText(KsnSettingsActivity.this,"学习失败 "+t2,Toast.LENGTH_LONG).show(); }
@@ -710,8 +710,8 @@ public class KsnSettingsActivity extends Activity {
                 d.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(d);
             }catch(Throwable t){}
-            String tip="在 弹 窗 里 勾 「不 限 制/忽 略 电 池 优 化」 · 应 用 详 情 里 开 自 启 动 + 后 台 活 动";
-            if(!askedBattery) tip="电 池 优 化 已 放 行 · 应 用 详 情 里 再 开 自 启 动 + 后 台 活 动";
+            String tip="在弹窗里勾「不限制/忽略电池优化」 · 应用详情里开自启动 + 后台活动";
+            if(!askedBattery) tip="电池优化已放行 · 应用详情里再开自启动 + 后台活动";
             Toast.makeText(this,tip,Toast.LENGTH_LONG).show();
         }catch(Throwable t){ Toast.makeText(this,"后台增强失败 "+t,Toast.LENGTH_LONG).show(); }
     }
@@ -723,7 +723,7 @@ public class KsnSettingsActivity extends Activity {
     private void pickGallery(){
         try{
             android.content.Intent i=new android.content.Intent(android.content.Intent.ACTION_GET_CONTENT); i.setType("image/*");
-            i=android.content.Intent.createChooser(i,"选 一 张 人脸 照");
+            i=android.content.Intent.createChooser(i,"选一张人脸照");
             startActivityForResult(i, REQ_FACE);
         }catch(Throwable t){ Toast.makeText(this,"选图失败 "+t,Toast.LENGTH_LONG).show(); }
     }
@@ -830,7 +830,7 @@ public class KsnSettingsActivity extends Activity {
         // 写 进 可 用 档位 列 表 (供 用 户 再 加)
         cfg.reasoningLevels=body; saveCfgSilent();
         String[] opts=new String[arr.length];
-        for(int i=0;i<arr.length;i++){ String lv=arr[i].trim(); opts[i]=lv.equals("none")?"关 (none · 最 快)":lv; }
+        for(int i=0;i<arr.length;i++){ String lv=arr[i].trim(); opts[i]=lv.equals("none")?"关 (none · 最快)":lv; }
         new AlertDialog.Builder(this).setTitle("该模型可用的思考档位 · 选一个当前用").setItems(opts, new android.content.DialogInterface.OnClickListener(){
             @Override public void onClick(android.content.DialogInterface d, int w){
                 String lv=arr[w].trim();
@@ -840,7 +840,7 @@ public class KsnSettingsActivity extends Activity {
                 Toast.makeText(KsnSettingsActivity.this,"当前思考档位已设: "+lv+(lv.equals("none")?"":" · 深度思考开"),Toast.LENGTH_LONG).show();
             }}).show();
     }
-    private String reasoningVal(){ String r=cfg.reasoning==null?"none":cfg.reasoning; return (r.length()==0?"none":r)+(cfg.deepThink?"":" · 深度 思考 关"); }
+    private String reasoningVal(){ String r=cfg.reasoning==null?"none":cfg.reasoning; return (r.length()==0?"none":r)+(cfg.deepThink?"":" · 深度思考关"); }
     private void refreshReasoning(){ if(reasoningView!=null) reasoningView.setText(cfg.reasoning==null?"none":cfg.reasoning); }
     /** 多 候选 人脸 照 → 选 哪 张 当 签到 默 认 (KsnFace 签到 时 用 它). */
     private void pickFaceDefault(){
@@ -849,7 +849,7 @@ public class KsnSettingsActivity extends Activity {
             if(all.isEmpty()){ Toast.makeText(this,"还没有人脸照 · 先点上面「拍/选人脸照」存进来",Toast.LENGTH_LONG).show(); return; }
             final int cur=KsnFace.getDefaultIndex(this);
             String[] opts=new String[all.size()+1];
-            opts[0]="自动 · 用 最 新 一 张";
+            opts[0]="自动 · 用最新一张";
             for(int i=0;i<all.size();i++) opts[i+1]="第 "+(i+1)+" 张 · "+all.get(i).getName().replace("face_","").replace(".jpg","")+(i==cur?" (当前)":(i==all.size()-1?" (最新)":""));
             new AlertDialog.Builder(this).setTitle("选哪张当签到人脸候选").setItems(opts, new android.content.DialogInterface.OnClickListener(){
                 @Override public void onClick(android.content.DialogInterface d, int w){

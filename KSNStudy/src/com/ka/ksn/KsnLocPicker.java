@@ -126,7 +126,7 @@ public class KsnLocPicker extends Activity {
     private double[] center(){
         String s=KsnSign.loadLocation(this);
         if(s!=null && s.contains(",")){ String[] p=s.split(","); try{ double[] c=new double[]{Double.parseDouble(p[0].trim()), Double.parseDouble(p[1].trim())}; android.util.Log.i("KSN-LOCP","center: saved='"+s+"' → "+c[0]+","+c[1]); return c; }catch(Throwable t){} }
-        android.util.Log.i("KSN-LOCP","center: 无 锁 定 坐 标 (saved='"+s+"') → 兜 底 默 认 中 心");
+        android.util.Log.i("KSN-LOCP","center: 无锁定坐标 (saved='"+s+"') → 兜底默认中心");
         return new double[]{39.9042, 116.4074};
     }
     private String PAGE="<!doctype html><html><head><meta name=viewport content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no'>"
@@ -147,7 +147,7 @@ public class KsnLocPicker extends Activity {
       +"if(mk){mk.setLatLng(cur,{draggable:true});}else{mk=L.marker(cur,{draggable:true,icon:L.divIcon({className:'',html:'<div style=\"width:22px;height:22px;border-radius:50%;background:#ff3b30;border:3px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.5)\"></div>',iconAnchor:[11,11]})}).addTo(map); mk.on('dragend',function(){centerOn([mk.getLatLng().lat,mk.getLatLng().lng]);});}"
       +"try{kpn.pick(cur[0],cur[1]);}catch(e){}};"
       +"map.on('click',function(e){centerOn([e.latlng.lat,e.latlng.lng]);});"
-      +"window.__kpnSetCoord=function(lat,lng){ if(!isFinite(lat)||!isFinite(lng)){setMsg('坐 标 无 效');return;} centerOn([lat,lng]); map.setView([lat,lng],18); setMsg('已 跳 到 指 定 坐 标 · 拖 针 微 调 后 锁 定'); };"
+      +"window.__kpnSetCoord=function(lat,lng){ if(!isFinite(lat)||!isFinite(lng)){setMsg('坐标无效');return;} centerOn([lat,lng]); map.setView([lat,lng],18); setMsg('已跳到指定坐标 · 拖针微调后锁定'); };"
       +"window.__kpnGoto=function(lat,lng){ if(!isFinite(lat)||!isFinite(lng))return; centerOn([lat,lng]); map.setView([lat,lng],16); };"
       +"centerOn([C[0],C[1]]);"
       +"</script></body></html>";

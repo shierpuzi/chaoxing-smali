@@ -233,8 +233,8 @@ public class KsnInject {
         reloginTried=false; return; }
       if(acc!=null){ acc.setText(c.loginAccount); }
       if(pwd!=null){ pwd.setText(c.loginPassword==null?"":c.loginPassword); }
-      Log.i("KSN","自 动 重 登: 填 账 号 "+c.loginAccount+" …");
-      if(idB!=0){ android.view.View b=root.findViewById(idB); if(b!=null){ b.setEnabled(true); b.performClick(); Log.i("KSN","自 动 重 登: 点 登 录"); } }
+      Log.i("KSN","自动重登: 填账号 "+c.loginAccount+" …");
+      if(idB!=0){ android.view.View b=root.findViewById(idB); if(b!=null){ b.setEnabled(true); b.performClick(); Log.i("KSN","自动重登: 点登录"); } }
       // 点 完 后 允 许 下 一 次 被 踢 再 试
       new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable(){ public void run(){ reloginTried=false; } }, 6000);
     }catch(Throwable t){ Log.i("KSN","relogin err "+t); reloginTried=false; }
@@ -637,8 +637,8 @@ public class KsnInject {
   public static void backTop(){
     final android.app.Activity a=curActivity; if(a==null||a.isFinishing()) return;
     new Handler(Looper.getMainLooper()).post(new Runnable(){ @Override public void run(){
-      try{ a.onBackPressed(); Log.i(TAG,"ksnBack: onBackPressed → 退 回 学 习通 上 一 页"); }
-      catch(Throwable t){ try{ a.finish(); Log.i(TAG,"ksnBack: finish 兜 底 "+t); }catch(Throwable _){} }
+      try{ a.onBackPressed(); Log.i(TAG,"ksnBack: onBackPressed → 退回学习通上一页"); }
+      catch(Throwable t){ try{ a.finish(); Log.i(TAG,"ksnBack: finish 兜底 "+t); }catch(Throwable _){} }
     }});
   }
   // ===== 二 路 桥: WebMessageListener (API26+, 页 面 加 载 后 也 能 注 册; JSI 时 序 失 效 时 的 兜 底).
@@ -681,7 +681,7 @@ public class KsnInject {
         Long last=sBridgeReloadAt.get(wv);
         if(last==null || now-last>=3000){        // 3s 限 频: 桥 缺 且 页 面 已 加 载 → 刷 新 重 连, 重 试 到 接 上 为 止
           sBridgeReloadAt.put(wv,now);
-          Log.i(TAG,"接 桥: 桥 缺 → 原 地 刷 新 接 上 (3s 限 频) "+u.substring(0,Math.min(60,u.length())));
+          Log.i(TAG,"接桥: 桥缺 → 原地刷新接上 (3s 限频) "+u.substring(0,Math.min(60,u.length())));
           try{ wv.reload(); }catch(Throwable t2){ try{ wv.loadUrl(u); }catch(Throwable _){} }
         }
       }});
@@ -697,7 +697,7 @@ public class KsnInject {
         for(WebView wv:findAll(d)){ total++; String u=wv.getUrl()==null?"":wv.getUrl();
           if(u.startsWith("http"))http++; if(sJsAttached.contains(wv))jsi++; } }catch(Throwable t){}
     }
-    return "池 "+total+" http "+http+" jsi "+jsi+" msg "+sMsgAttached.size()+" pg="+(sPageJsIVisible?"桥 在":"桥 断");
+    return "池 "+total+" http "+http+" jsi "+jsi+" msg "+sMsgAttached.size()+" pg="+(sPageJsIVisible?"桥在":"桥断");
   }
   private static WebView curWebView(){
     android.app.Activity a=curActivity; if(a==null) return null;
@@ -706,9 +706,9 @@ public class KsnInject {
   // 手 动/自 动 重 建 双 桥 (设 置 页 「重 建 桥」 按 钮, 以 及 3s 循 环 失 败 后 自 救):
   //   强 重 注 JSI + 清 掉 msg 守 卫 重 注 WebMessageListener + 页 面 内 调 __ksnBridgeRebind 重 绑 JS BRIDGE
   public static String rebuildBridges(){
-    android.app.Activity a=curActivity; if(a==null) return "无 活 动 Activity";
+    android.app.Activity a=curActivity; if(a==null) return "无活动 Activity";
     View d;
-    try{ d=a.getWindow().getDecorView(); }catch(Throwable t){ return "读 不 到 视 图 树"; }
+    try{ d=a.getWindow().getDecorView(); }catch(Throwable t){ return "读不到视图树"; }
     java.util.List<WebView> wvs=findAll(d);
     int j=0,m=0,http=0;
     Context cx=appCtx!=null?appCtx:a;
@@ -721,8 +721,8 @@ public class KsnInject {
       try{ wv.evaluateJavascript("try{window.__ksnBridgeRebind&&window.__ksnBridgeRebind();}catch(e){}", null); }catch(Throwable t){}
       allowReReload(wv); try{ ensurePageBridge(wv); }catch(Throwable t){}   // 手 动 重 建: 允 许 再 走 一 次 接 桥 刷 新
     }
-    return "重 建 (全 池 "+wvs.size()+" 个 webview, http "+http+"): jsi="+(j>0?"ok":"fail")+" msg="+(m>0?"ok":"(此 机 无 二 路, 靠 JSI)")
-        +" pg="+(sPageJsIVisible?"桥 在":"将 自 动 刷 新 接 桥");
+    return "重建 (全池 "+wvs.size()+" 个 webview, http "+http+"): jsi="+(j>0?"ok":"fail")+" msg="+(m>0?"ok":"(此机无二路, 靠 JSI)")
+        +" pg="+(sPageJsIVisible?"桥在":"将自动刷新接桥");
   }
   // 注 册 失 败 不 是 终 局: 3s 循 环 每 tick 会 再 调 attachWebMsg (未 附 上 才 试) + 这 里 另 排 postDelayed 重 试 → 永 不 挂
   private static void attachWebMsg(WebView wv, final Context ctx){
@@ -738,7 +738,7 @@ public class KsnInject {
       for(java.lang.reflect.Method m:wv.getClass().getMethods()){
         if("addWebMessageListener".equals(m.getName()) && m.getParameterTypes().length==4){ addM=m; wlIface=m.getParameterTypes()[3]; break; }
       }
-      if(addM==null){ sMsgNoMethod.add(wv); if(n==0) Log.i(TAG,"attachWebMsg: 无 addWebMessageListener (此 机 二 路 桥 不 可 用) → 靠 JSI+三 路 自 救"); return; }
+      if(addM==null){ sMsgNoMethod.add(wv); if(n==0) Log.i(TAG,"attachWebMsg: 无 addWebMessageListener (此机二路桥不可用) → 靠 JSI+三路自救"); return; }
       Class<?> cbIface=null;
       for(java.lang.reflect.Method m:wlIface.getMethods()){
         if("onMessage".equals(m.getName()) && m.getParameterTypes().length==3){ cbIface=m.getParameterTypes()[2]; break; }
@@ -793,7 +793,7 @@ public class KsnInject {
           }});
       addM.invoke(wv, "ksnmsg", null, false, proxy);
       sMsgAttached.add(wv);
-      Log.i(TAG,"ksnmsg 二 路 桥 "+(n>0?("第 "+(n+1)+" 次 重 建 成 功"):"注 册 成 功 (签 名 探 测 · "+wlIface.getName()+")"));
+      Log.i(TAG,"ksnmsg 二路桥 "+(n>0?("第 "+(n+1)+" 次重建成功"):"注册成功 (签名探测 · "+wlIface.getName()+")"));
     }catch(Throwable t){
       Log.i(TAG,"attachWebMsg try#"+(n+1)+" err "+t);
       // 挂 了 不 放 过: 2s 后 自 动 再 试 (最 多 5 次); 3s 循 环 每 tick 也 会 补 试 → 桥 掉 了 自 己 长 回 来

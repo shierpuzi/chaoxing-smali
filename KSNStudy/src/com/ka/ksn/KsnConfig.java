@@ -36,7 +36,7 @@ public class KsnConfig {
             java.io.InputStream is=c.getAssets().open("ksn-ai.json");
             byte[] buf=new byte[16384]; int n=is.read(buf); is.close();
             String preset=(n>0)?new String(buf,0,n,"UTF-8"):"";
-            if(preset.trim().length()>2){ save(c, preset); Log.i("KSN","seed: 播 种 配 置 "+preset.length()+" 字 节 (首 启)"); }
+            if(preset.trim().length()>2){ save(c, preset); Log.i("KSN","seed: 播种配置 "+preset.length()+" 字节 (首启)"); }
         }catch(Throwable t){ Log.i("KSN","seed err "+t); }
     }
 

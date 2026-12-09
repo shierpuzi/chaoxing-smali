@@ -58,7 +58,7 @@ public class KsnMonitorService extends Service {
     if(Build.VERSION.SDK_INT<26) return;
     NotificationManager nm=(NotificationManager)getSystemService(Context.NOTIFICATION_SERVICE);
     if(nm==null) return;
-    NotificationChannel ch=new NotificationChannel(CH,"KSN 常驻 监测",NotificationManager.IMPORTANCE_LOW);
+    NotificationChannel ch=new NotificationChannel(CH,"KSN 常驻监测",NotificationManager.IMPORTANCE_LOW);
     ch.setShowBadge(false); ch.setSound(null,null); ch.setVibrationPattern(new long[]{0});
     nm.createNotificationChannel(ch);
   }
@@ -124,7 +124,7 @@ public class KsnMonitorService extends Service {
     }});
     signLoopThread.setDaemon(true);
     signLoopThread.start();
-    Log.i(TAG,"后 台 自 动 签 到 循 环 已 启 (60s/轮)");
+    Log.i(TAG,"后台自动签到循环已启 (60s/轮)");
   }
   // 挂 机 保 活: 常 驻 服 务 在 跑 → 一 直 持 有 CPU 唤 起 锁 (CPU 不 睡, 后 台 自 动 答 题/签 到 不 停; 12h 封 顶 防 泄 电 死 锁)。
   private void acquireWakeLockIfNeeded(){
@@ -134,13 +134,13 @@ public class KsnMonitorService extends Service {
         if(pm!=null){
           wakeLock=pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "KSN_KEEPALIVE");
           wakeLock.acquire(12*60*60*1000L);
-          Log.i(TAG,"CPU 唤 起 锁 已 持 有 (挂 机 保 活, 12h 封 顶)");
+          Log.i(TAG,"CPU 唤起锁已持有 (挂机保活, 12h 封顶)");
         }
       }
     }catch(Throwable t){ Log.i(TAG,"wlock err "+t); }
   }
   private void releaseWakeLock(){
-    try{ if(wakeLock!=null){ if(wakeLock.isHeld()) wakeLock.release(); wakeLock=null; Log.i(TAG,"CPU 唤 起 锁 已 释 放"); } }catch(Throwable t){}
+    try{ if(wakeLock!=null){ if(wakeLock.isHeld()) wakeLock.release(); wakeLock=null; Log.i(TAG,"CPU 唤起锁已释放"); } }catch(Throwable t){}
   }
 
   /** API 26+ 用 带 通 道 的 构造 器. 单 独 一 个 方法 是 为 了 让 API 23-25 不 去 解 析 这 个 方法 引用. */
@@ -159,8 +159,8 @@ public class KsnMonitorService extends Service {
     try{
       Notification.Builder b=newBuilder()
         .setSmallIcon(android.R.drawable.ic_dialog_info)
-        .setContentTitle("KSN 运 行 中")
-        .setContentText("常 驻 监 测 · 签 到/交 卷 提 醒")
+        .setContentTitle("KSN 运行中")
+        .setContentText("常驻监测 · 签到/交卷提醒")
         .setOngoing(true).setShowWhen(false);
       return b.build();
     }catch(Throwable t){
@@ -172,13 +172,13 @@ public class KsnMonitorService extends Service {
 
   /** 配 置 相 关 的 好 看 通 知 (原 来 的 文 案/行 为 原 样 保 留). 前 台 化 已 经 稳 了 才 会 调 它. */
   private Notification richNotification(){
-    String title="KSN 运 行 中", text="常 驻 监 测 · 签 到/交 卷 提 醒";
+    String title="KSN 运行中", text="常驻监测 · 签到/交卷提醒";
     try{
       com.ka.ksn.KsnAgnes.Cfg c=com.ka.ksn.KsnAgnes.load(this);
       if(c!=null){
-        if(c.bgAutoSubmit){ title="KSN 运 行 中 · 后 台 自 动 答 题"; text="后 台 自 动 作 答 并 提 交 开 · 学 习 通 退 后 台 也 在 跑"; }
-        if(c.bgKeepAwake){ text+=c.bgAutoSubmit?" · CPU 唤 起":" · 熄 屏 保 活"; }
-        else if(c.autoSign){ title="KSN 运 行 中"; text="常 驻 监 测 · 自 动 签 到 开"; }
+        if(c.bgAutoSubmit){ title="KSN 运行中 · 后台自动答题"; text="后台自动作答并提交开 · 学习通退后台也在跑"; }
+        if(c.bgKeepAwake){ text+=c.bgAutoSubmit?" · CPU 唤起":" · 熄屏保活"; }
+        else if(c.autoSign){ title="KSN 运行中"; text="常驻监测 · 自动签到开"; }
       }
     }catch(Throwable t){}
     try{

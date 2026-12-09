@@ -58,7 +58,7 @@ public class KsnSignPage extends Activity {
             web.postDelayed(new Runnable(){ @Override public void run(){ injectAuto(); } }, dms);
         }
         // 90s 封 顶 自 关 (成 功/失 败 都 不 留 住 用 户)
-        web.postDelayed(new Runnable(){ @Override public void run(){ if(!done){ setStatus("时 间 到 · 自 动 关 闭"); finish(); } } }, 90000);
+        web.postDelayed(new Runnable(){ @Override public void run(){ if(!done){ setStatus("时间到 · 自动关闭"); finish(); } } }, 90000);
     }
     private void injectAuto(){
         try{
@@ -70,7 +70,7 @@ public class KsnSignPage extends Activity {
  + "if(cv){var r=cv.getBoundingClientRect();"
  + "if(g){var d=JSON.parse(g);if(d&&d.p&&d.p.length&&r.width>40){var pts=[];for(var i=0;i<d.p.length;i++){pts.push([r.left+d.p[i][0]/1000*r.width, r.top+d.p[i][1]/1000*r.height]);}"
  + "function pev(type,x,y){try{cv.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y,bubbles:true,cancelable:true}));}catch(e){}}"
- + "setTimeout(function(){pev('pointerdown',pts[0][0],pts[0][1]);var qi=1;(function step(){if(qi>=pts.length){pev('pointerup',pts[pts.length-1][0],pts[pts.length-1][1]);kaKsnSign.ksnMsg('gesture 已 代 画');return;}"
+ + "setTimeout(function(){pev('pointerdown',pts[0][0],pts[0][1]);var qi=1;(function step(){if(qi>=pts.length){pev('pointerup',pts[pts.length-1][0],pts[pts.length-1][1]);kaKsnSign.ksnMsg('gesture 已代画');return;}"
  + "pev('pointermove',pts[qi][0],pts[qi][1]);qi++;setTimeout(step,Math.max(8,(d.t||600)/pts.length));});},1500);}}"
  + "if(!g){var cap=[];cv.addEventListener('pointerdown',function(e){cap.length=0;cap.push([e.clientX-r.left,e.clientY-r.top]);},{capture:true,once:false});"
  + "cv.addEventListener('pointermove',function(e){if(cap.length)cap.push([e.clientX-r.left,e.clientY-r.top]);},{capture:true});"
@@ -78,21 +78,21 @@ public class KsnSignPage extends Activity {
  + "kaKsnSign.ksnSaveGesture(JSON.stringify({t:600,p:nrm}));}},{capture:true});}"
  + "}catch(e){}"
  // 2) 签 到 码 输 入 框 自 动 填 (URL 里 的 rcode 就 是 码)
- + ";try{var inp=document.querySelector('input[type=text],input:not([type])');if(inp&&!inp.value){var m=(location.search.match(/[?&]rcode=([^&]+)/)||[])[1];if(m){inp.value=decodeURIComponent(m);inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));kaKsnSign.ksnMsg('签 到 码 已 自 动 填');}}"
+ + ";try{var inp=document.querySelector('input[type=text],input:not([type])');if(inp&&!inp.value){var m=(location.search.match(/[?&]rcode=([^&]+)/)||[])[1];if(m){inp.value=decodeURIComponent(m);inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));kaKsnSign.ksnMsg('签到码已自动填');}}"
  + "catch(e){}"
  // 3) 滑 块 自 动 拖 (滑 动 签 到: 找 滑 钮 拖 到 最 右)
  + ";try{var sl=document.querySelector('[class*=slide] button,[class*=slider],.btn-slide,[class*=drag]');if(sl){var sr=sl.getBoundingClientRect();if(sr.width>10&&sr.height>10){var track=sl.parentElement;var tr=track?track.getBoundingClientRect():sr;"
  + "function se(type,x,y){sl.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y,bubbles:true,cancelable:true}));}"
  + "se('pointerdown',sr.left+sr.width/2,sr.top+sr.height/2);var sk=0;var sx=sr.left+sr.width/2, sy=sr.top+sr.height/2, ex=tr.right-sr.width/2;"
- + "(function slstep(){sk++;var x=sx+(ex-sx)*Math.min(1,sk/20);se('pointermove',x,sy);if(sk<20){setTimeout(slstep,30);}else{se('pointerup',ex,sy);kaKsnSign.ksnMsg('滑 块 已 拖 完');}});}}"
+ + "(function slstep(){sk++;var x=sx+(ex-sx)*Math.min(1,sk/20);se('pointermove',x,sy);if(sk<20){setTimeout(slstep,30);}else{se('pointerup',ex,sy);kaKsnSign.ksnMsg('滑块已拖完');}});}}"
  + "catch(e){}"
  // 4) 点 签 到/提 交 按 钮
  + ";try{var bs=document.querySelectorAll('a,button,span,div,li');for(var bi=0;bi<bs.length;bi++){var t=(bs[bi].textContent||'').trim();"
- + "if(/^(签 到|开 始 签 到|提 交|提 交 签 到|校 验)$/.test(t.replace(/\\s+/g,''))&&t.length<10&&bs[bi].offsetParent!==null){"
- + "bs[bi].click();kaKsnSign.ksnMsg('已 点 「'+t+'」');break;}}"
+ + "if(/^(签\\s*到|开\\s*始\\s*签\\s*到|提\\s*交|提\\s*交\\s*签\\s*到|校\\s*验)$/.test(t.replace(/\\s+/g,''))&&t.length<10&&bs[bi].offsetParent!==null){"
+ + "bs[bi].click();kaKsnSign.ksnMsg('已点「'+t+'」');break;}}"
  + "catch(e){}"
  // 5) 成 功 监 测 → 通 知 + 自 关
- + ";try{var b=document.body?document.body.innerText:'';if(/已 签 到|签 到 成 功|提 交 成 功/.test(b.slice(0,400))){kaKsnSign.ksnDone();}}"
+ + ";try{var b=document.body?document.body.innerText:'';if(/已\\s*签\\s*到|签\\s*到\\s*成\\s*功|提\\s*交\\s*成\\s*功/.test(b.slice(0,400))){kaKsnSign.ksnDone();}}"
  + "catch(e){}"
  + "};}"
  +";window.__ksnAutoSign();";
@@ -110,15 +110,15 @@ public class KsnSignPage extends Activity {
                 JSONObject o=new JSONObject(KsnConfig.load(KsnSignPage.this));
                 o.put("gesture", json); o.put("signGesture", true);
                 KsnConfig.save(KsnSignPage.this, o.toString());
-                android.util.Log.i(TAG,"页 面 学 会 手 势 → 已 记 住");
-                setStatus("KSN 已 记 住 这 个 手 势 · 下 次 全 自 动");
+                android.util.Log.i(TAG,"页面学会手势 → 已记住");
+                setStatus("KSN 已记住这个手势 · 下次全自动");
                 KsnNotify.post(KsnSignPage.this, "KSN 手势已学会", "这个图案记住了 · 以后手势签到全自动代画");
             }catch(Throwable t){}
         }
         @JavascriptInterface public void ksnMsg(String m){ android.util.Log.i(TAG,"js: "+m); setStatus("KSN "+m); }
         @JavascriptInterface public void ksnFail(String reason){
             android.util.Log.i(TAG,"sign fail: "+reason);
-            setStatus("签 到 未 成 功 · "+reason+" · 若 是 手 势 不 对, 在 KSN 设 置 九 宫 格 重 画 一 遍");
+            setStatus("签到未成功 · "+reason+" · 若是手势不对, 在 KSN 设置九宫格重画一遍");
             KsnNotify.post(KsnSignPage.this, "KSN 签到未成功", reason+" · 手势类: 到 KSN 设置重画一遍就记住");
         }
         @JavascriptInterface public void ksnDone(){

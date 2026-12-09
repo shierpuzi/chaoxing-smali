@@ -209,11 +209,11 @@ public class KsnAgnes {
         if(mv==null || mv.length()==0){ merged[i]=tv; continue; }
         merged[i]= paidOk ? tv : mv;
       }
-      Log.i("KSN-AGNES","题 库 "+hits+"/"+blocks.length+" 命 中, 付费库"
+      Log.i("KSN-AGNES","题库 "+hits+"/"+blocks.length+" 命中, 付费库"
             +(paidOk?"可用→题库优先":"不可用→模型优先")+", 已合并");
       return buildAnswersJson(merged);
     }
-    Log.i("KSN-AGNES","题 库 全 命 中 "+blocks.length+" 题, 付费库可用 → 跳过模型");
+    Log.i("KSN-AGNES","题库全命中 "+blocks.length+" 题, 付费库可用 → 跳过模型");
     return buildAnswersJson(tikuVals, stems);
   }
   private static int indexOf(int[] arr,int v,int def){
@@ -512,7 +512,7 @@ public class KsnAgnes {
   /** 测 模型 连接: 发 一 条 最 小 请求 (按 模 式). OK / FAIL. */
   public static String testConnection(Context ctx){
     Cfg x=load(ctx);
-    if(!safeHost(x.api)) return "FAIL: 非 合法/私有 地址 "+x.api;
+    if(!safeHost(x.api)) return "FAIL: 非合法/私有地址 "+x.api;
     String body=isResponses(x)
       ? "{\"model\":\""+esc(x.model)+"\",\"max_output_tokens\":1,\"input\":[{\"role\":\"user\",\"content\":\"ping\"}]}"
       : "{\"model\":\""+esc(x.model)+"\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}]}";
@@ -530,7 +530,7 @@ public class KsnAgnes {
       int code=c.getResponseCode();
       InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
       String resp=readAll(is);
-      if(code>=200&&code<300) return "OK: 连接 通 · model="+x.model+" · "+(isResponses(x)?"AI Responses":"Chat Completions")+" · HTTP "+code;
+      if(code>=200&&code<300) return "OK: 连接通 · model="+x.model+" · "+(isResponses(x)?"AI Responses":"Chat Completions")+" · HTTP "+code;
       return "FAIL: HTTP "+code+" · "+(resp==null?"":(resp.length()>220?resp.substring(0,220):resp));
     }catch(Exception e){ return "FAIL: "+e.getMessage(); }
     finally{ if(c!=null)c.disconnect(); }
@@ -539,7 +539,7 @@ public class KsnAgnes {
   public static String listModels(Context ctx){
     Cfg x=load(ctx);
     String mu=modelsUrl(x.api);
-    if(!safeHost(mu)) return "FAIL: 非 合法/私有 地址 "+mu;
+    if(!safeHost(mu)) return "FAIL: 非合法/私有地址 "+mu;
     HttpURLConnection c=null;
     try{
       c=(HttpURLConnection)new URL(mu).openConnection();
@@ -564,7 +564,7 @@ public class KsnAgnes {
   /** 探 该 模型 支持 的 思考 档位: none 恒 有; low/medium/high/max 各 发 最 小 请求 试 探 是 否 被 接 受. 回 逗号 分 隔 可 用 档位. */
   public static String probeThinking(Context ctx){
     Cfg x=load(ctx);
-    if(!safeHost(x.api)) return "FAIL: 非 合法/私有 地址 "+x.api;
+    if(!safeHost(x.api)) return "FAIL: 非合法/私有地址 "+x.api;
     String url=fullApi(x);
     String[] cand={"none","low","medium","high","max"};
     StringBuilder ok=new StringBuilder("none");
@@ -591,16 +591,16 @@ public class KsnAgnes {
   /** 测 视觉 分析: 用 一 张 图 base64 发 视觉 请求. OK / FAIL. */
   public static String testVision(Context ctx, String imageB64){
     Cfg x=load(ctx);
-    if(!safeHost(x.api)) return "FAIL: 非 合法/私有 地址 "+x.api;
-    if(imageB64==null||imageB64.length()==0) return "FAIL: 没有 测试 图 (先 拍/选 一 张)";
+    if(!safeHost(x.api)) return "FAIL: 非合法/私有地址 "+x.api;
+    if(imageB64==null||imageB64.length()==0) return "FAIL: 没有测试图 (先拍/选一张)";
     String vm=x.visionModel.length()>0?x.visionModel:x.model;
     String reason=effReasoning(x);
     String body;
     if(isResponses(x)){
-      body="{\"model\":\""+esc(vm)+"\",\"max_output_tokens\":48,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"这是 什么 图标/应用/图片? 一 句 话 说 你 认 出 了 什 么\"},"
+      body="{\"model\":\""+esc(vm)+"\",\"max_output_tokens\":48,\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"这是什么图标/应用/图片? 一句话说你认出了什么\"},"
         +"{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,"+esc(imageB64)+"\"}]}]}";
     } else {
-      body="{\"model\":\""+esc(vm)+"\",\"max_tokens\":48,\"reasoning_effort\":\""+esc(reason)+"\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"这是 什么 图标/应用/图片? 一 句 话 说 你 认 出 了 什 么 (能 说 出 一 个 名 称 即 为 识别 成 功, 不 强 求 准 确)\"},"
+      body="{\"model\":\""+esc(vm)+"\",\"max_tokens\":48,\"reasoning_effort\":\""+esc(reason)+"\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"这是什么图标/应用/图片? 一句话说你认出了什么 (能说出一个名称即为识别成功, 不强求准确)\"},"
         +"{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,"+esc(imageB64)+"\"}}]}]}";
     }
     String r=tvOnce(x, vm, body);
@@ -616,7 +616,7 @@ public class KsnAgnes {
       int code=c.getResponseCode();
       InputStream is=code>=200&&code<300?c.getInputStream():c.getErrorStream();
       String resp=readAll(is);
-      if(code>=200&&code<300) return "OK: 视觉 可 用 · model="+vm+" · HTTP "+code+" · "+(resp==null?"":resp.length()+"B");
+      if(code>=200&&code<300) return "OK: 视觉可用 · model="+vm+" · HTTP "+code+" · "+(resp==null?"":resp.length()+"B");
       return "FAIL: HTTP "+code+" · "+(resp==null?"":(resp.length()>220?resp.substring(0,220):resp));
     }catch(Exception e){ return "FAIL: "+e.getMessage(); }
     finally{ if(c!=null)c.disconnect(); }

@@ -18,7 +18,7 @@ public class KsnFace {
     try{
       b64=(b64==null?"":b64).trim();
       int i=b64.indexOf(","); if(i>=0 && b64.startsWith("data:")) b64=b64.substring(i+1);
-      if(b64.length()<64){ Log.i(TAG,"add: 图片 太 小, 无 效"); return list(ctx).size(); }
+      if(b64.length()<64){ Log.i(TAG,"add: 图片太小, 无效"); return list(ctx).size(); }
       byte[] bytes=android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
       File d=dir(ctx);
       File f=new File(d, "face_"+(System.currentTimeMillis()%100000000)+".jpg");

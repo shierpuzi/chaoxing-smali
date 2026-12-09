@@ -278,9 +278,15 @@ def main():
     check('合并分支覆盖 !paidOk', re.search(r'if\s*\(\s*hits\s*<\s*blocks\.length\s*\|\|\s*!\s*paidOk\s*\)', asrc) is not None)
     check('付费库不可用时模型优先',
           'paidOk ? tv : mv' in asrc)
-    # 旧行为必须消失：全命中无条件跳过模型
-    check('不再无条件"全命中跳过模型"',
-          not re.search(r'\}\s*\n\s*Log\.i\("KSN-AGNES","题 库 全 命 中 "\s*\+\s*blocks\.length\s*\+\s*" 题, 跳 过 模 型"\)', asrc))
+    # 旧行为必须消失：全命中无条件跳过模型。
+    # 注意：这里的日志措辞是「历史措辞」，KSNStudy 的界面空格清理（P1）之后
+    # 源文件里的文案已不含汉字间空格；因此本守卫对空白宽容，只钉住语义
+    # （「题库全命中 … 跳过模型」这条 Log.i 不能出现在合并分支的 return 之后）。
+    old_wording = re.search(
+        r'\}\s*\n\s*Log\.i\("KSN-AGNES",\s*"题\s*库\s*全\s*命\s*中\s*"'
+        r'\s*\+\s*blocks\.length\s*\+\s*"\s*题,\s*跳\s*过\s*模\s*型\s*"\)', asrc)
+    check('不再无条件"全命中跳过模型"', old_wording is None,
+          (old_wording.group(0)[:60] if old_wording else ''))
 
     tiku_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                              'KSNStudy', 'src', 'com', 'ka', 'ksn', 'KsnTiku.java')

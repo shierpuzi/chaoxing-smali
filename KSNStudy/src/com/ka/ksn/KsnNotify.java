@@ -20,7 +20,7 @@ public class KsnNotify {
       if(nm==null) return;
       if(Build.VERSION.SDK_INT>=26){
         NotificationChannel ch=new NotificationChannel(CH,"KSN 提醒", NotificationManager.IMPORTANCE_HIGH);
-        ch.setDescription("考试/作业/随堂 截止 · 全部 做完 · 自动/手动 提交 · 签到 完成");
+        ch.setDescription("考试/作业/随堂截止 · 全部做完 · 自动/手动提交 · 签到完成");
         nm.createNotificationChannel(ch);
       }
       int perm=(Build.VERSION.SDK_INT>=33)?ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS):PackageManager.PERMISSION_GRANTED;
