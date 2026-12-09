@@ -794,9 +794,12 @@
     "font:11px/1.4 -apple-system,sans-serif;pointer-events:none;"+
     "text-align:right;";
 
-  // 单行样式：无底色，靠 text-shadow 让字在浅色/深色卷面上都看得清
+  // 单行样式：无底色，靠 text-shadow 让字在浅色/深色卷面上都看得清。
+  // 颜色按需求调成 #eee7e7（很浅的暖灰）：这层是给自己瞄一眼的，
+  // 不该在卷面/监考截图上显眼。配合下面的白色 text-shadow，
+  // 它只在深色区域微微透出，浅色卷面上几乎融进去。
   var _OV_ROW =
-    "padding:1px 2px;color:#2b6cf6;opacity:.92;"+
+    "padding:1px 2px;color:#eee7e7;opacity:.92;"+
     "text-shadow:0 0 2px #fff,0 0 2px #fff,0 0 3px #fff,0 0 3px #fff;"+
     "word-break:break-all;";
 
@@ -880,13 +883,10 @@
           list.appendChild(d);
         }
       }
-      if(note){
-        var n=document.createElement("div");
-        n.setAttribute("style",_OV_ROW+"color:#666;opacity:.8;");
-        n.textContent=(""+note).slice(0,30);
-        list.appendChild(n);
-      }
-
+      // 「已回填 N/M 题」这类结果说明**不再上浮层**：浮层只留最终答案本身，
+      // 多一行字就多一处显眼的痕迹，而这个计数对自己的价值也接近于零
+      // （填没填上，看一眼选项有没有变蓝就知道了）。note 仍会进日志
+      // （调用方传下来的 msg 已经通过 setMsg/ksnLog 落盘），排障不受影响。
       _ovVisible=true;
       _ovSync();          // 暂停中就保持隐藏
     }catch(_){}
