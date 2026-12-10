@@ -24,3 +24,18 @@ __pycache__/
 
 # 复核/临时验证脚本（一次性产物，不入库）
 /tools/unpack707/
+
+# 日志机制调研的原始问答稿（外部 AI 的回复，不必公开；设计文档已移入 docs/日志开发）
+/基础日志机制调研/
+
+# 构建与逆向产物（目录级规则已覆盖，这里再兜一层文件级）
+*.apk
+*.zip
+*.idsig
+*.keystore
+*.jks
+
+# 真机/模拟器截图：任何目录下的都别进（防 adb screencap 误入）
+tests/**/shot*.png
+tests/**/screen*.png
+tests/**/Screenshot*.jpg

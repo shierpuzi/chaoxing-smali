@@ -186,7 +186,7 @@ def run(cls):
         cases = [
             ('sk-abcdefghij0123456789', '[key]', 'sk- 前缀密钥'),
             ('Bearer abcdefghijklmnopqrstuvwx', '[key]', 'Bearer 令牌'),
-            ('token=<token>',
+            ('token=0123456789abcdef0123456789abcdef',
              '<hex32>', '32 位十六进制'),
             ('mail me at someone@example.com', '<email>', '邮箱'),
             ('tel 13812345678', '<phone>', '手机号'),

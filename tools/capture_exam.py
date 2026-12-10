@@ -29,14 +29,14 @@ import sys
 import time
 
 ADB = r'G:\Program Files\REA\arm64-root-emulator\platform-tools\adb.exe'
-SERIAL = '<真机序列号>'
+SERIAL = os.environ.get('KSN_SERIAL', '')   # 用 KSN_SERIAL 指定设备；留空=只连一台时自动选
 PKG = 'com.chaoxing.mobile'
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                    'work', 'exam_capture')
 
 
 def adb(*args, **kw):
-    cmd = [ADB, '-s', SERIAL] + list(args)
+    cmd = [ADB] + (['-s', SERIAL] if SERIAL else []) + list(args)
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=kw.get('timeout', 60))
         return r.stdout.decode('utf-8', 'replace'), r.stderr.decode('utf-8', 'replace')
@@ -50,7 +50,7 @@ def main():
     os.makedirs(OUT, exist_ok=True)
 
     print('=' * 60)
-    print('真实考试页抓取  serial=%s' % SERIAL)
+    print('真实考试页抓取  serial=%s' % (SERIAL or '(默认设备)'))
     print('输出目录: %s' % OUT)
     print('=' * 60)
 

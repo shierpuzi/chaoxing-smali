@@ -85,7 +85,7 @@ def main():
         infos.append((os.path.basename(f), xml, classify(xml)))
 
     md = ['# 真实考试页抓取报告', '',
-          '来源：`tools/capture_exam.py` 在真机 <真机序列号> 上对考试页连续 dump。',
+          '来源：`tools/capture_exam.py` 在真机上对考试页连续 dump。',
           '抓取时间：见文件名（HHMMSS）。',
           '共 **%d** 份快照。' % len(fs), '',
           '## 为什么要留多份', '',
