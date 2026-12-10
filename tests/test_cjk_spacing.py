@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """fix_cjk_spacing.py v2 的门禁测试。
 
-覆盖 基础日志机制调研/6-界面空格清理方案.md §6.2 的 11 条用例 + 9 处功能性正则。
+覆盖 docs/日志开发/4-界面空格清理方案.md §6.2 的 11 条用例 + 9 处功能性正则。
 直接 python 跑，不引第三方库。
 
     python -X utf8 tests/test_cjk_spacing.py

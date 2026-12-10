@@ -1844,7 +1844,7 @@ public final class KsnLog {
     /**
      * 导出诊断包。
      *
-     * <p>流程（3-适配方案.md §7.1）：
+     * <p>流程（1-适配方案.md §7.1）：
      * <ol>
      *   <li>把队列里攒的日志落盘，包内才看得见「刚才发生的事」；</li>
      *   <li>建临时目录 {@code getCacheDir()/ksn-export-<ts>-<id>/}；</li>
