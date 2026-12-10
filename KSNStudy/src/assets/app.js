@@ -786,6 +786,12 @@
   // 这样字浮在页面上但不像个控件。
   var _ovBox=null, _ovList=null, _ovRows={};
   var _ovVisible=false;
+  /** 答案浮层开关（CFG.answerOverlay，默认 false）。
+   *  默认关的理由：浮层是卷面上可见的痕迹，不必默认暴露；
+   *  需要「自己照着答案点」时在设置里打开即可。 */
+  function overlayOn(){
+    try{ return !!(CFG && CFG.answerOverlay===true); }catch(_){ return false; }
+  }
 
   var _OV_STYLE =
     "position:fixed;right:6px;bottom:70px;z-index:2147483000;"+
@@ -831,9 +837,14 @@
   }
 
   /** 用一批答案刷新浮层。answers 是 [{qid,value}]；note 是结果说明；
-   *  raw 是引擎原始返回 —— 解析不出 JSON 时，把原文摆出来才是真兜底。 */
+   *  raw 是引擎原始返回 —— 解析不出 JSON 时，把原文摆出来才是真兜底。
+   *
+   *  浮层受设置项「答案浮层」控制（CFG.answerOverlay，默认 **关**）。
+   *  理由：它是卷面上的可见痕迹，多数人不需要；需要对照答案时才开。
+   *  关着的时候直接 return，连 DOM 都不建 —— 少一个元素就少一处可被发现的东西。 */
   function ksnShowAnswers(answers, note, raw){
     try{
+      if(!overlayOn()) return;
       if(!document.body) return;
       var box=_ovEnsure();
       if(!box) return;
@@ -1365,12 +1376,32 @@
 
       function ksnTap(el){
         if(!el) return;
+        // 点哪个元素：`span.choose` 往往只是选项里的**字母标记**，真正绑事件的是它的
+        // 祖先容器（.answerBg / label / li）。直接点 span 时，原生注入的触摸落在字母
+        // 那几个像素上，页面的事件处理器挂在父级、有时收不到（真机实测：
+        //   日志 `fill: spans=4 letters=[A.choose,B.choose,...] want=A` +
+        //   `multi 提交 1 个点击` 都正常，但卷面始终没选中，同一题被反复重扫 4 次）。
+        // 这里向上找一层「更像选项整体」的可点祖先；找不到就用自身。
+        var tapEl=(function(x){
+          try{
+            if(!x || !x.parentNode) return x;
+            var p=x.parentNode, hop=0;
+            while(p && p!==document.body && hop<3){
+              var cn=(" "+(p.className||"")+" ").toLowerCase();
+              // 这些是「选项整体」的典型容器
+              if(/(^|\s)(answerbg|answerlist|answer_p|choice|option|label|item)(\s|$)/.test(cn)) return p;
+              if(p.tagName && /^(LABEL|LI)$/.test(p.tagName)) return p;
+              p=p.parentNode; hop++;
+            }
+          }catch(_){}
+          return x;
+        })(el);
         // ① 延迟点击：坐标由原生在执行那一刻回调页面来取，最准。
-        var dfd=ksnTapDeferred(el);
+        var dfd=ksnTapDeferred(tapEl);
         if(dfd) return true;
         var tapped=false;
         var rc=null;
-        try{ rc=el.getBoundingClientRect?el.getBoundingClientRect():null; }catch(_){}
+        try{ rc=tapEl.getBoundingClientRect?tapEl.getBoundingClientRect():null; }catch(_){}
         var cx=rc?(rc.left+(rc.width||0)/2):0, cy=rc?(rc.top+(rc.height||0)/2):0;
 
         // ① 原生注入真实触摸（最可靠）。
@@ -1394,15 +1425,15 @@
           //    于是 touch 事件一个都没发出去 —— 这个 bug 藏了一整轮。
           if(typeof Touch==="function" && typeof TouchEvent==="function"){
             var mkTouch=function(){
-              return new Touch({identifier:Date.now()%100000, target:el,
+              return new Touch({identifier:Date.now()%100000, target:tapEl,
                 clientX:cx, clientY:cy, pageX:cx, pageY:cy, screenX:cx, screenY:cy,
                 radiusX:2, radiusY:2, force:1});
             };
             var t1=mkTouch();
-            el.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,cancelable:true,
+            tapEl.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,cancelable:true,
               touches:[t1], targetTouches:[t1], changedTouches:[t1]}));
             var t2=mkTouch();
-            el.dispatchEvent(new TouchEvent("touchend",{bubbles:true,cancelable:true,
+            tapEl.dispatchEvent(new TouchEvent("touchend",{bubbles:true,cancelable:true,
               touches:[], targetTouches:[], changedTouches:[t2]}));
             sentTouch=true;
           }
@@ -1414,9 +1445,9 @@
         //    但也不能因为发过 touch 就完全不发 click —— 只认 click 的页面
         //    会一个事件都收不到（实测 bind=click 8/8 → 1/8）。
         //    正确做法：touch 之后**仍然**补一次 click，只是绝不重复补。
-        try{ el.dispatchEvent(new MouseEvent("mousedown",mo)); }catch(_){}
-        try{ el.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
-        try{ el.dispatchEvent(new MouseEvent("click",mo)); }catch(_){ try{ el.click(); }catch(_){} }
+        try{ tapEl.dispatchEvent(new MouseEvent("mousedown",mo)); }catch(_){}
+        try{ tapEl.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
+        try{ tapEl.dispatchEvent(new MouseEvent("click",mo)); }catch(_){ try{ tapEl.click(); }catch(_){} }
         return tapped || sentTouch;
       }
       function _optionGroups(){        var groups=[];
@@ -1716,6 +1747,34 @@
             }
             if(_targets.length){
               clicked=true;
+              // 回读验证（关键）：点击是**异步**的（原生队列 1 秒一次），
+              // 所以这里只能记「提交了什么」，不能断言「点中了什么」。
+              // 之前 `filled:1` 的假象就来自这里——提交即算成功。
+              // 现在点完 1.2s 后回读一次真实选中态，把结论单独记成
+              // `verify.*` 事件。下次看日志就能一句话分清：
+              //   verify ok   → 点击生效，卷面确实选中了
+              //   verify miss → 点提交了但页面没反应（这才是真故障）
+              try{
+                var _verifyLetters=_targets.map(function(x){return x.letter;}).join("");
+                var _verifyEls=_targets.map(function(x){return x.el;});
+                setTimeout(function(){
+                  try{
+                    var hit=0, detail=[];
+                    for(var v=0;v<_verifyEls.length;v++){
+                      var okv=_isChecked(_verifyEls[v]);
+                      if(okv) hit++;
+                      detail.push(_verifyLetters.charAt(v)+":"+(okv?"on":"off"));
+                    }
+                    var allOk=(hit===_verifyEls.length);
+                    ksnLog("web","web.tap.verify",{want:_verifyLetters, hit:hit, need:_verifyEls.length,
+                      ok:allOk?1:0, detail:detail.join(",")});
+                    if(!allOk){
+                      // 页面没认这次点击 —— 明确记一条，别再让 filled 骗人
+                      ksnGate("tap_miss",{want:_verifyLetters, hit:hit});
+                    }
+                  }catch(_){}
+                }, (_targets.length*1000)+1200);
+              }catch(_){}
               // 把要点的选项**一次性提交**给原生队列。
               // 原生侧（KsnInject.ksnNativeTapQueued）会用 1 秒间隔串行发出，
               // 保证每次都是独立完整手势，不会被页面的点击节流或

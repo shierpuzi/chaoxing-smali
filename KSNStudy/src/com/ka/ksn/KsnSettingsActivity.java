@@ -201,6 +201,7 @@ public class KsnSettingsActivity extends Activity {
         addSwitch(acard,"串联作业 (一套交完自动回列表开下一套未做的)","chainWork");
         addSwitch(acard,"切屏脱敏 (贴屏不上报)","focusPin");
         addSwitch(acard,"识别元素自动答题","elementAutoAnswer");
+        addSwitch(acard,"答案浮层 (卷面右下角显示答案; 默认关)","answerOverlay");
         addSwitch(acard,"AI 复查 (交卷前再验一遍)","aiRecheck");
         addSwitch(acard,"深度思考 (关=更快)","deepThink");
         addSwitch(acard,"连贯上下文 (开=连贯答; 关=每题独立不存上下文)","continuousCtx");
@@ -1025,7 +1026,7 @@ public class KsnSettingsActivity extends Activity {
         case "reasoningLevels":return "none,low,medium,high,max"; default:return ""; } }
     private String valueViewFor(String k){ String c=textVal(k); return c.length()>0?c:"(默认)"; }
     private boolean boolVal(String k){ switch(k){
-        case "vision":return cfg.vision; case "deepThink":return cfg.deepThink; case "elementAutoAnswer":return cfg.elementAutoAnswer;
+        case "vision":return cfg.vision; case "deepThink":return cfg.deepThink; case "elementAutoAnswer":return cfg.elementAutoAnswer; case "answerOverlay":return cfg.answerOverlay;
         case "autoExam":return cfg.autoExam; case "autoWork":return cfg.autoWork; case "autoQuiz":return cfg.autoQuiz;
         case "autoSubmit":return cfg.autoSubmit; case "chainWork":return cfg.chainWork; case "focusPin":return cfg.focusPin;
         case "autoSign":return cfg.autoSign; case "faceSign":return cfg.faceSign; case "signMock":return cfg.signMock;
@@ -1036,7 +1037,7 @@ public class KsnSettingsActivity extends Activity {
         case "logEnabled":return cfg.logEnabled; case "logDebug":return cfg.logDebug; case "logRawDump":return cfg.logRawDump;
         default:return false; } }
     private void setBool(String k, boolean v){ switch(k){
-        case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break;
+        case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break; case "answerOverlay":cfg.answerOverlay=v;break;
         case "autoExam":cfg.autoExam=v;break; case "autoWork":cfg.autoWork=v;break; case "autoQuiz":cfg.autoQuiz=v;break;
         case "autoSubmit":cfg.autoSubmit=v;break; case "chainWork":cfg.chainWork=v;break; case "focusPin":cfg.focusPin=v;break;
         case "autoSign":cfg.autoSign=v;break; case "faceSign":cfg.faceSign=v;break; case "signMock":cfg.signMock=v;break;
@@ -1059,7 +1060,7 @@ public class KsnSettingsActivity extends Activity {
             JSONObject o=new JSONObject();
             o.put("endpoint", trim(cfg.api)); o.put("apiKey", trim(cfg.key)); o.put("model", trim(cfg.model));
             o.put("visionModel", trim(cfg.visionModel)); o.put("vision", cfg.vision); o.put("deepThink", cfg.deepThink);
-            o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin);
+            o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin); o.put("answerOverlay", cfg.answerOverlay);
             o.put("contextWindow", cfg.contextWindow); o.put("maxTokens", cfg.maxTokens); o.put("maxBatch", cfg.maxBatch);
             o.put("temperature", cfg.temperature);
             o.put("reasoning", cfg.reasoning==null?"none":cfg.reasoning);
@@ -1093,7 +1094,7 @@ public class KsnSettingsActivity extends Activity {
         JSONObject o=new JSONObject();
         o.put("endpoint", trim(cfg.api)); o.put("apiKey", trim(cfg.key)); o.put("model", trim(cfg.model));
         o.put("visionModel", trim(cfg.visionModel)); o.put("vision", cfg.vision); o.put("deepThink", cfg.deepThink);
-        o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin);
+        o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin); o.put("answerOverlay", cfg.answerOverlay);
         o.put("contextWindow", cfg.contextWindow); o.put("maxTokens", cfg.maxTokens); o.put("maxBatch", cfg.maxBatch);
         o.put("temperature", cfg.temperature); o.put("reasoning", cfg.reasoning==null?"none":cfg.reasoning);
         o.put("reasoningLevels", cfg.reasoningLevels==null?"none,low,medium,high,max":cfg.reasoningLevels);

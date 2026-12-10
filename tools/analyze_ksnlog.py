@@ -55,7 +55,8 @@ KEY = {
     'proc.prev_unclean', 'proc.lifecycle.registered', 'proc.err',
     'proc.service.start',
     'crash.uncaught', 'crash.previous', 'crash.breadcrumb', 'log.drop', 'log.rotate',
-    'web.gate', 'web.wv.found', 'web.wv.none', 'web.inject.start', 'web.inject.skip',
+    'web.gate', 'web.tap.verify', 'web.wv.found', 'web.wv.none',
+    'web.inject.start', 'web.inject.skip',
     'web.answer.round', 'web.answer.round.scan', 'web.err', 'web.js.onerror',
     'web.js.reject', 'web.timer.err',
     'bridge.jsi.attach', 'bridge.msg.attach', 'bridge.msg.no_method',
@@ -87,6 +88,7 @@ GATE_MEANING = {
     'model_err':     '模型调用失败（网络/key/额度）',
     'not_valid':     '本轮答案被标为无效，不翻页不交卷',
     'submit_watch':  '提交看门狗已挂起，在等提交按钮',
+    'tap_miss':      '点击已提交但页面没选中（选项元素或事件绑定不对）',
 }
 
 
@@ -443,6 +445,9 @@ class Report:
             if 'scan_zero' in self.gates:
                 c.append('**出现 `scan_zero`**：扫题得到 0 道，'
                          '通常是页面 DOM 结构变了（选择器失配）或渲染未完成。')
+            if 'tap_miss' in self.gates:
+                c.append('**出现 `tap_miss`**：选项找到了、点击也提交了，'
+                         '但卷面没选中 —— 该查选项元素是否可点 / 事件绑定方式。')
             if 'page_kind_null' in self.gates:
                 c.append('**出现 `page_kind_null`**：页面类型认不出来，'
                          'URL 规则或 DOM 特征需更新。')

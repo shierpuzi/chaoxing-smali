@@ -22,6 +22,8 @@ public class KsnAgnes {
     String api=DEF_API, key=DEF_KEY, model=DEF_MODEL, visionModel="";
     String mode="chat";   // 接 入 模 式: chat=/chat/completions (OpenAI 标 准) | responses=/responses (AI Responses)
     boolean vision=false, deepThink=false, elementAutoAnswer=true, focusPin=true;
+  /** 答题时在卷面右下角显示答案浮层（默认关：不想在卷面/监考截图里留痕迹就关着） */
+  boolean answerOverlay=false;
     double temperature=0; String reasoning="none";
     String reasoningLevels="none,low,medium,high,max";
     int contextWindow=128000, maxTokens=4096, maxBatch=80;
@@ -76,6 +78,7 @@ public class KsnAgnes {
           x.deepThink=o.optBoolean("deepThink",false);
           x.elementAutoAnswer=o.optBoolean("elementAutoAnswer",true);
           x.focusPin=o.optBoolean("focusPin",true);
+          x.answerOverlay=o.optBoolean("answerOverlay",false);
           if(o.has("temperature")) x.temperature=o.getDouble("temperature");
           x.reasoning=o.optString("reasoning","none");
           x.reasoningLevels=o.optString("reasoningLevels", x.reasoningLevels);
