@@ -199,7 +199,6 @@ public class KsnSettingsActivity extends Activity {
         //   · 翻页后页面重排，排队中的点击会落到新页面的选项上，把下一题点乱
         addSwitch(acard,"自动翻到下一题 (默认关, 建议保持关闭)","autoNext");
         addSwitch(acard,"串联作业 (一套交完自动回列表开下一套未做的)","chainWork");
-        addSwitch(acard,"切屏脱敏 (贴屏不上报)","focusPin");
         addSwitch(acard,"识别元素自动答题","elementAutoAnswer");
         addSwitch(acard,"答案浮层 (卷面右下角显示答案; 默认关)","answerOverlay");
         addSwitch(acard,"AI 复查 (交卷前再验一遍)","aiRecheck");
@@ -223,6 +222,25 @@ public class KsnSettingsActivity extends Activity {
         acard.addView(divider());
         addText(acard,"可用思考档位 (逗号分, 可自己加 low/medium/high/max)","reasoningLevels");
         addSpeedSpin(acard);
+
+        // ---------- 考试脱控 (默认全关) ----------
+        // 这一组改的是「卷面表现」和「上报行为」，都属于用户明确想要才该生效的功能，
+        // 所以默认全关；要用哪项就单独打开哪项，互不牵连。
+        addSection("考试脱控 (默认全关 · 按需打开)");
+        LinearLayout ecard=addCard();
+        TextView examTip=new TextView(this); examTip.setTextColor(0xFF8A97A8); examTip.setTextSize(TypedValue.COMPLEX_UNIT_SP,11);
+        examTip.setPadding(dp(15),dp(8),dp(15),dp(6));
+        examTip.setText("以下各项默认关闭。只影响考试页的表现与上报，不影响答题本身。"
+          + "\n关闭时脚本完全不动那些元素/接口，不会留下多余痕迹。");
+        ecard.addView(examTip, lp(-1,-2,0));
+        addSwitch(ecard,"去掉自己的水印 (姓名+学号)","examNoWatermark");
+        addSwitch(ecard,"切屏脱敏 (钉死 focus/visibility, 不报切屏)","focusPin");
+        addSwitch(ecard,"拦监考轮询与上报 (CLIENT_* 指令 / ChaoxingMonitor)","examBlockMonitor");
+        addSwitch(ecard,"隐藏异常提示弹窗 (异常脚本/检测异常/切屏)","examHidePopup");
+        // 原生层脱控（B 组 smali 补丁）单独一项：它拦的是截屏/切屏取证/人脸抓拍/
+        // 键盘锁这些**原生上报**，与上面页内 JS 的三项互不相干。
+        addSwitch(ecard,"原生层脱控 (截屏/切屏取证/人脸抓拍/键盘锁)","examGuard");
+
         addSection("签到 (随地签)");
         LinearLayout scard=addCard();
         addSwitch(scard,"自动签到 (进签到页/课程后台补签)","autoSign");
@@ -857,6 +875,9 @@ public class KsnSettingsActivity extends Activity {
     private void doSignAll(){
         try{ String raw=KsnConfig.load(this); JSONObject o=(raw!=null&&raw.length()>2)?new JSONObject(raw):new JSONObject();
           o.put("signNow",1); KsnConfig.save(this,o.toString());
+        // 保存后必须重置脱控开关缓存：否则「拨开关→此刻有考试页读了缓存→再点保存」
+        // 这条时序下，examGuardOn() 会在进程内一直返回旧值，直到重启或再拨一次开关。
+        try{ com.ka.ksn.KsnConfig.resetGuardCache(); }catch(Throwable t2){}
           Toast.makeText(this,"立即签到已触发 · 学习通前台会自动补签到",Toast.LENGTH_LONG).show();
         }catch(Throwable t){ Toast.makeText(this,"触发失败: "+t,Toast.LENGTH_LONG).show(); }
     }
@@ -1026,9 +1047,9 @@ public class KsnSettingsActivity extends Activity {
         case "reasoningLevels":return "none,low,medium,high,max"; default:return ""; } }
     private String valueViewFor(String k){ String c=textVal(k); return c.length()>0?c:"(默认)"; }
     private boolean boolVal(String k){ switch(k){
-        case "vision":return cfg.vision; case "deepThink":return cfg.deepThink; case "elementAutoAnswer":return cfg.elementAutoAnswer; case "answerOverlay":return cfg.answerOverlay;
+        case "vision":return cfg.vision; case "deepThink":return cfg.deepThink; case "elementAutoAnswer":return cfg.elementAutoAnswer; case "answerOverlay":return cfg.answerOverlay; case "examNoWatermark":return cfg.examNoWatermark; case "examBlockMonitor":return cfg.examBlockMonitor; case "examHidePopup":return cfg.examHidePopup; case "examGuard":return cfg.examGuard;
         case "autoExam":return cfg.autoExam; case "autoWork":return cfg.autoWork; case "autoQuiz":return cfg.autoQuiz;
-        case "autoSubmit":return cfg.autoSubmit; case "chainWork":return cfg.chainWork; case "focusPin":return cfg.focusPin;
+        case "autoSubmit":return cfg.autoSubmit; case "chainWork":return cfg.chainWork; case "autoNext":return cfg.autoNext; case "focusPin":return cfg.focusPin;
         case "autoSign":return cfg.autoSign; case "faceSign":return cfg.faceSign; case "signMock":return cfg.signMock;
         case "signUseLockLoc":return cfg.signUseLockLoc; case "signCodeAuto":return cfg.signCodeAuto; case "signAutoMakeup":return cfg.signAutoMakeup;
         case "signGesture":return cfg.signGesture; case "aiRecheck":return cfg.aiRecheck; case "continuousCtx":return "continuous".equals(cfg.contextMode); case "autoRelogin":return cfg.autoRelogin; case "keepSession":return cfg.keepSession; case "bgAutoSubmit":return cfg.bgAutoSubmit; case "autoBack":return cfg.autoBack; case "keepScreenOn":return cfg.keepScreenOn; case "bgKeepAwake":return cfg.bgKeepAwake;
@@ -1037,9 +1058,9 @@ public class KsnSettingsActivity extends Activity {
         case "logEnabled":return cfg.logEnabled; case "logDebug":return cfg.logDebug; case "logRawDump":return cfg.logRawDump;
         default:return false; } }
     private void setBool(String k, boolean v){ switch(k){
-        case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break; case "answerOverlay":cfg.answerOverlay=v;break;
+        case "vision":cfg.vision=v;break; case "deepThink":cfg.deepThink=v;break; case "elementAutoAnswer":cfg.elementAutoAnswer=v;break; case "answerOverlay":cfg.answerOverlay=v;break; case "examNoWatermark":cfg.examNoWatermark=v;break; case "examBlockMonitor":cfg.examBlockMonitor=v;break; case "examHidePopup":cfg.examHidePopup=v;break; case "examGuard":cfg.examGuard=v; com.ka.ksn.KsnConfig.resetGuardCache(); break;
         case "autoExam":cfg.autoExam=v;break; case "autoWork":cfg.autoWork=v;break; case "autoQuiz":cfg.autoQuiz=v;break;
-        case "autoSubmit":cfg.autoSubmit=v;break; case "chainWork":cfg.chainWork=v;break; case "focusPin":cfg.focusPin=v;break;
+        case "autoSubmit":cfg.autoSubmit=v;break; case "chainWork":cfg.chainWork=v;break; case "autoNext":cfg.autoNext=v;break; case "focusPin":cfg.focusPin=v;break;
         case "autoSign":cfg.autoSign=v;break; case "faceSign":cfg.faceSign=v;break; case "signMock":cfg.signMock=v;break;
         case "signUseLockLoc":cfg.signUseLockLoc=v;break; case "signCodeAuto":cfg.signCodeAuto=v;break; case "signAutoMakeup":cfg.signAutoMakeup=v;break;
         case "signGesture":cfg.signGesture=v;break; case "aiRecheck":cfg.aiRecheck=v;break;
@@ -1060,14 +1081,14 @@ public class KsnSettingsActivity extends Activity {
             JSONObject o=new JSONObject();
             o.put("endpoint", trim(cfg.api)); o.put("apiKey", trim(cfg.key)); o.put("model", trim(cfg.model));
             o.put("visionModel", trim(cfg.visionModel)); o.put("vision", cfg.vision); o.put("deepThink", cfg.deepThink);
-            o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin); o.put("answerOverlay", cfg.answerOverlay);
+            o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin); o.put("answerOverlay", cfg.answerOverlay); o.put("examNoWatermark", cfg.examNoWatermark); o.put("examBlockMonitor", cfg.examBlockMonitor); o.put("examHidePopup", cfg.examHidePopup); o.put("examGuard", cfg.examGuard);
             o.put("contextWindow", cfg.contextWindow); o.put("maxTokens", cfg.maxTokens); o.put("maxBatch", cfg.maxBatch);
             o.put("temperature", cfg.temperature);
             o.put("reasoning", cfg.reasoning==null?"none":cfg.reasoning);
             o.put("reasoningLevels", cfg.reasoningLevels==null?"none,low,medium,high,max":cfg.reasoningLevels);
             o.put("mode", cfg.mode==null?"chat":cfg.mode);
             JSONObject a=new JSONObject();
-            a.put("exam",cfg.autoExam); a.put("work",cfg.autoWork); a.put("quiz",cfg.autoQuiz); a.put("submit",cfg.autoSubmit); a.put("chain",cfg.chainWork);
+            a.put("exam",cfg.autoExam); a.put("work",cfg.autoWork); a.put("quiz",cfg.autoQuiz); a.put("submit",cfg.autoSubmit); a.put("chain",cfg.chainWork); a.put("next",cfg.autoNext);
             o.put("auto", a);
             o.put("autoSign", cfg.autoSign); o.put("faceSign", cfg.faceSign); o.put("signMock", cfg.signMock);
             o.put("signUseLockLoc", cfg.signUseLockLoc); o.put("signCodeAuto", cfg.signCodeAuto); o.put("signAutoMakeup", cfg.signAutoMakeup);
@@ -1086,6 +1107,9 @@ public class KsnSettingsActivity extends Activity {
                 // 保 留 KSN 引 导/检 更/仓 库 标 记 (别 被 设 置 保 存 清 掉)
                 for(String k : new String[]{"ksn_onboarded","ksnLastUpdateTag","ksnRepo","ksnContactQq"}){ if(old.has(k)) o.put(k, old.get(k)); } }
             boolean ok=KsnConfig.save(this, o.toString());
+        // 保存后必须重置脱控开关缓存：否则「拨开关→此刻有考试页读了缓存→再点保存」
+        // 这条时序下，examGuardOn() 会在进程内一直返回旧值，直到重启或再拨一次开关。
+        try{ com.ka.ksn.KsnConfig.resetGuardCache(); }catch(Throwable t2){}
             Toast.makeText(this, ok?"KSN 配置已保存 · 重启也生效":"保存失败", Toast.LENGTH_LONG).show();
             if(ok) finish();
         }catch(Throwable t){ Toast.makeText(this,"保存失败: "+t.getMessage(),Toast.LENGTH_LONG).show(); }
@@ -1094,12 +1118,12 @@ public class KsnSettingsActivity extends Activity {
         JSONObject o=new JSONObject();
         o.put("endpoint", trim(cfg.api)); o.put("apiKey", trim(cfg.key)); o.put("model", trim(cfg.model));
         o.put("visionModel", trim(cfg.visionModel)); o.put("vision", cfg.vision); o.put("deepThink", cfg.deepThink);
-        o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin); o.put("answerOverlay", cfg.answerOverlay);
+        o.put("elementAutoAnswer", cfg.elementAutoAnswer); o.put("focusPin", cfg.focusPin); o.put("answerOverlay", cfg.answerOverlay); o.put("examNoWatermark", cfg.examNoWatermark); o.put("examBlockMonitor", cfg.examBlockMonitor); o.put("examHidePopup", cfg.examHidePopup); o.put("examGuard", cfg.examGuard);
         o.put("contextWindow", cfg.contextWindow); o.put("maxTokens", cfg.maxTokens); o.put("maxBatch", cfg.maxBatch);
         o.put("temperature", cfg.temperature); o.put("reasoning", cfg.reasoning==null?"none":cfg.reasoning);
         o.put("reasoningLevels", cfg.reasoningLevels==null?"none,low,medium,high,max":cfg.reasoningLevels);
         o.put("mode", cfg.mode==null?"chat":cfg.mode);
-        JSONObject a=new JSONObject(); a.put("exam",cfg.autoExam); a.put("work",cfg.autoWork); a.put("quiz",cfg.autoQuiz); a.put("submit",cfg.autoSubmit); a.put("chain",cfg.chainWork);
+        JSONObject a=new JSONObject(); a.put("exam",cfg.autoExam); a.put("work",cfg.autoWork); a.put("quiz",cfg.autoQuiz); a.put("submit",cfg.autoSubmit); a.put("chain",cfg.chainWork); a.put("next",cfg.autoNext);
         o.put("auto", a); o.put("autoSign",cfg.autoSign); o.put("faceSign",cfg.faceSign); o.put("signMock",cfg.signMock);
         o.put("signUseLockLoc",cfg.signUseLockLoc); o.put("signCodeAuto",cfg.signCodeAuto); o.put("signAutoMakeup",cfg.signAutoMakeup);
         o.put("signGesture",cfg.signGesture); o.put("aiRecheck",cfg.aiRecheck); o.put("contextMode",cfg.contextMode==null?"independent":cfg.contextMode);
@@ -1108,12 +1132,32 @@ public class KsnSettingsActivity extends Activity {
         o.put("autoRelogin",cfg.autoRelogin); o.put("keepSession",cfg.keepSession);
         putTiku(o);
         o.put("logEnabled", cfg.logEnabled); o.put("logDebug", cfg.logDebug); o.put("logRawDump", cfg.logRawDump);
+        // ★ 这几个字段 saveCfg() 有、saveCfgSilent() 原来**漏写**，
+        //   而 KsnAgnes.load() 会读它们 → 用户拨一下「答案速度」滑杆（触发 silent 保存）
+        //   就把这几个开关静默重置回默认值，看起来像「开关自己关了」。
+        //   教训：凡是 cfg 里有的布尔开关，两条保存路径都必须写，否则就是隐形丢失。
+        o.put("bgAutoSubmit", cfg.bgAutoSubmit);
+        o.put("bgKeepAwake", cfg.bgKeepAwake);
+        o.put("keepScreenOn", cfg.keepScreenOn);
+        o.put("autoBack", cfg.autoBack);
+        o.put("qrSign", cfg.qrSign);
+        o.put("photoSign", cfg.photoSign);
+        o.put("signOut", cfg.signOut);
+        // 新增的四项考试脱控/浮层开关：同样两条路径都要写
+        o.put("answerOverlay", cfg.answerOverlay);
+        o.put("examNoWatermark", cfg.examNoWatermark);
+        o.put("examBlockMonitor", cfg.examBlockMonitor);
+        o.put("examHidePopup", cfg.examHidePopup);
+        o.put("examGuard", cfg.examGuard);
         String raw=KsnConfig.load(this); if(raw!=null&&raw.length()>2){ JSONObject old=new JSONObject(raw);
             if(old.has("signLocation")) o.put("signLocation", old.get("signLocation"));
             if(old.has("signLocked")) o.put("signLocked", old.get("signLocked"));
             if(old.has("gesture")) o.put("gesture", old.get("gesture"));
             for(String k : new String[]{"ksn_onboarded","ksnLastUpdateTag","ksnRepo","ksnContactQq"}){ if(old.has(k)) o.put(k, old.get(k)); } }
         KsnConfig.save(this, o.toString());
+        // 保存后必须重置脱控开关缓存：否则「拨开关→此刻有考试页读了缓存→再点保存」
+        // 这条时序下，examGuardOn() 会在进程内一直返回旧值，直到重启或再拨一次开关。
+        try{ com.ka.ksn.KsnConfig.resetGuardCache(); }catch(Throwable t2){}
     }catch(Throwable t){} }
     /** 题库字段写进 ksn_user.json —— 字段名必须和 KsnAgnes.load() 读的一字不差. */
     private void putTiku(JSONObject o) throws Throwable {

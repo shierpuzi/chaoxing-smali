@@ -144,13 +144,13 @@ public class KsnPanel extends FrameLayout {
                     cbQuiz.setChecked(auto.optBoolean("quiz",true));
                     cbSubmit.setChecked(auto.optBoolean("submit",false));
                 }else{ cbExam.setChecked(true); cbWork.setChecked(true); cbQuiz.setChecked(true); cbSubmit.setChecked(false); }
-                cbFocus.setChecked(o.optBoolean("focusPin",true));
+                cbFocus.setChecked(o.optBoolean("focusPin",false));
             }else{
                 ep.setText("");
                 key.setText("在此填入你自己的 API Key");
                 model.setText("");
                 temp.setText("0"); reason.setText("none"); batch.setText("80");
-                cbExam.setChecked(true); cbWork.setChecked(true); cbQuiz.setChecked(true); cbSubmit.setChecked(true); cbFocus.setChecked(true);
+                cbExam.setChecked(true); cbWork.setChecked(true); cbQuiz.setChecked(true); cbSubmit.setChecked(true); cbFocus.setChecked(false);
             }
             String tail=KsnConfig.dumpTail(ctx, 4);
             logView.setText(tail==null||tail.length()==0 ? "(暂无运行日志)" : tail);
@@ -159,7 +159,19 @@ public class KsnPanel extends FrameLayout {
 
     private void saveCfg(){
         try{
-            org.json.JSONObject o=new org.json.JSONObject();
+            // ⚠ 必须**增量写**，不能 new 一个空对象整体覆写。
+            // 原来这里是 `new JSONObject()` 然后只 put 面板上的几个字段，
+            // 于是用户只要点一次面板「保存」，ksn_user.json 里的
+            //   tikuKeys(卡密池) / loginAccount / loginPassword / tikuFreeKey /
+            //   examGuard / examNoWatermark / examBlockMonitor / examHidePopup /
+            //   answerOverlay / logEnabled / logDebug / logRawDump … 全部被抹掉。
+            // 现在先读现有配置，只覆盖面板真正管理的字段。
+            org.json.JSONObject o;
+            try{
+                String cur=KsnConfig.load(ctx);
+                o=(cur!=null && cur.length()>2)? new org.json.JSONObject(cur) : new org.json.JSONObject();
+            }catch(Throwable t){ o=new org.json.JSONObject(); }
+
             o.put("endpoint", clean(ep.getText().toString(), ""));
             o.put("apiKey", clean(key.getText().toString(), ""));
             o.put("model", clean(model.getText().toString(), ""));
@@ -167,7 +179,9 @@ public class KsnPanel extends FrameLayout {
             o.put("temperature", parseD(temp.getText().toString(), 0));
             o.put("reasoning", clean(reason.getText().toString(), "none"));
             o.put("maxBatch", parseInt(batch.getText().toString(), 80));
-            org.json.JSONObject auto=new org.json.JSONObject();
+            // auto 也是增量：只改面板上这四个开关，不动 auto 里别的键
+            org.json.JSONObject auto=o.optJSONObject("auto");
+            if(auto==null) auto=new org.json.JSONObject();
             auto.put("exam", cbExam.isChecked());
             auto.put("work", cbWork.isChecked());
             auto.put("quiz", cbQuiz.isChecked());
@@ -175,6 +189,7 @@ public class KsnPanel extends FrameLayout {
             o.put("auto", auto);
             o.put("focusPin", cbFocus.isChecked());
             boolean ok=KsnConfig.save(ctx, o.toString());
+            try{ com.ka.ksn.KsnConfig.resetGuardCache(); }catch(Throwable t){}
             Toast.makeText(ctx, ok?"KSN 配置已保存 · 答题引擎立即生效":"保存失败", Toast.LENGTH_LONG).show();
         }catch(Throwable t){
             Toast.makeText(ctx, "保存失败: "+t.getMessage(), Toast.LENGTH_LONG).show();

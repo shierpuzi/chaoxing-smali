@@ -21,9 +21,21 @@ public class KsnAgnes {
   public static class Cfg {
     String api=DEF_API, key=DEF_KEY, model=DEF_MODEL, visionModel="";
     String mode="chat";   // 接 入 模 式: chat=/chat/completions (OpenAI 标 准) | responses=/responses (AI Responses)
-    boolean vision=false, deepThink=false, elementAutoAnswer=true, focusPin=true;
+    boolean vision=false, deepThink=false, elementAutoAnswer=true;
+  /** 切屏脱敏（钉死 focus/visibility，让 H5 认为一直聚焦）——默认关，与图片里其余脱控项一致 */
+  boolean focusPin=false;
   /** 答题时在卷面右下角显示答案浮层（默认关：不想在卷面/监考截图里留痕迹就关着） */
   boolean answerOverlay=false;
+  /** 考试页抹掉自己的水印（姓名+学号）——默认关。开=隐藏水印层 */
+  boolean examNoWatermark=false;
+  /** 考试页拦监考轮询/上报（CLIENT_* 指令下发、ChaoxingMonitor.stop）——默认关 */
+  boolean examBlockMonitor=false;
+  /** 考试页隐藏"异常脚本/检测异常/切屏"提示弹窗——默认关 */
+  boolean examHidePopup=false;
+  /** 考试脱控总开关（B 组 smali 补丁：截屏/切屏取证/人脸抓拍/键盘锁等）——默认关。
+   *  注意它和上面三项的区别：上面三项是**页内 JS**，这一项是**原生层**（smali 补丁）。
+   *  smali 里通过 KsnConfig.examGuardOn() 读取，改动后要调 resetGuardCache()。 */
+  boolean examGuard=false;
     double temperature=0; String reasoning="none";
     String reasoningLevels="none,low,medium,high,max";
     int contextWindow=128000, maxTokens=4096, maxBatch=80;
@@ -77,8 +89,12 @@ public class KsnAgnes {
           x.vision=o.optBoolean("vision",false);
           x.deepThink=o.optBoolean("deepThink",false);
           x.elementAutoAnswer=o.optBoolean("elementAutoAnswer",true);
-          x.focusPin=o.optBoolean("focusPin",true);
+          x.focusPin=o.optBoolean("focusPin",false);
           x.answerOverlay=o.optBoolean("answerOverlay",false);
+          x.examNoWatermark=o.optBoolean("examNoWatermark",false);
+          x.examBlockMonitor=o.optBoolean("examBlockMonitor",false);
+          x.examHidePopup=o.optBoolean("examHidePopup",false);
+          x.examGuard=o.optBoolean("examGuard",false);
           if(o.has("temperature")) x.temperature=o.getDouble("temperature");
           x.reasoning=o.optString("reasoning","none");
           x.reasoningLevels=o.optString("reasoningLevels", x.reasoningLevels);

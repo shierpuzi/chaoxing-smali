@@ -995,7 +995,13 @@
   //     把下一题也点乱（实测「多选题乱选」就是翻页 + 坐标失效叠加）
   // 只有用户在设置里显式打开才翻。
   function autoNextOn(){ try{ return !!(CFG && CFG.auto && CFG.auto.next); }catch(_){ return false; } }
-  function focusPinOn(){ return !CFG || CFG.focusPin!==false; }
+  function focusPinOn(){
+    // 默认 **关**（与设置项一致：切屏脱敏默认关闭）。
+    // 原来写的是 `!CFG || CFG.focusPin!==false` —— CFG 还没加载时会返回 true，
+    // 等于配置没读到时反而默认开启，与设置页显示的「关」不一致。
+    // 现在只有显式 ===true 才算开。
+    try{ return !!(CFG && CFG.focusPin===true); }catch(_){ return false; }
+  }
   // ---------- 总开关: 原生侧「双击标题」触发 __KSN_SET(true/false) → 继续/暂停 全部自动答题 ----------
   // ksnOn=false 时 doScan/doAI/homePagerTick/ksnSubmit 全部早退，不会再发请求、不会翻页、不会交卷。
   //
@@ -3114,29 +3120,48 @@
     }catch(e){ return false; }
   }
   // ---------- 考试脱控 ----------
+  // 这三项都改成**默认关闭**（CFG 里 examHidePopup / examNoWatermark / examBlockMonitor）。
+  // 理由：它们改动的是卷面表现与上报行为，属于「用户明确想要才开」的功能，
+  // 不该默认生效。关着时函数直接 return，连 DOM 都不查（少一层可被检测的痕迹）。
+  function examHidePopupOn(){ try{ return !!(CFG && CFG.examHidePopup===true); }catch(_){ return false; } }
+  function examNoWatermarkOn(){ try{ return !!(CFG && CFG.examNoWatermark===true); }catch(_){ return false; } }
+  function examBlockMonitorOn(){ try{ return !!(CFG && CFG.examBlockMonitor===true); }catch(_){ return false; } }
+
   function hideAbnormalPopups(){
-    var boxes=document.querySelectorAll(".el-message-box__wrapper, .el-message-box, .el-dialog__wrapper, .el-dialog, .v-modal, [class*=modal]");
-    for(var i=0;i<boxes.length;i++){ var el=boxes[i]; var t=(el.textContent||"");
-      if(/异常脚本|检测异常|脚本异常|检测到异常|切屏|切换.*窗口|离开.*考试|异常.*行为/.test(t)){ el.style.display="none"; } }
+    try{
+      if(!examHidePopupOn()) return;
+      var boxes=document.querySelectorAll(".el-message-box__wrapper, .el-message-box, .el-dialog__wrapper, .el-dialog, .v-modal, [class*=modal]");
+      for(var i=0;i<boxes.length;i++){ var el=boxes[i]; var t=(el.textContent||"");
+        if(/异常脚本|检测异常|脚本异常|检测到异常|切屏|切换.*窗口|离开.*考试|异常.*行为/.test(t)){ el.style.display="none"; } }
+    }catch(_){}
   }
-  // 考试 水印/监考 隐藏 (让 后台 分析 不 到): 抹 掉 水印 层 + 监考 上报 开关
+  // 考试水印 / 拦监考：**两件事，两个开关**。
+  //   examNoWatermark  只动水印 DOM（姓名+学号那层）
+  //   examBlockMonitor 才动 examConfig / ChaoxingMonitor / reportSwitchScreen
+  // 原来这两件事捆在一个函数里且无条件执行，所以「去水印」和「拦监考」
+  // 一起生效、没法单独关。现在拆开。
   function hideExamWatch(){
     try{
-      var wm=document.querySelectorAll(".mask_div,[class*=watermark],[class*=waterMark],[class*=exam-watermark],[class*=ExamWatermark]");
-      for(var i=0;i<wm.length;i++){ try{ wm[i].style.display="none"; wm[i].style.opacity="0"; wm[i].style.pointerEvents="none"; }catch(_){} }
-      if(window.examConfig){
-        if(window.examConfig.snapshot) window.examConfig.snapshot.enable=0;
-        if(window.examConfig.webLifecycle) window.examConfig.webLifecycle.enabled=0;
-        if(window.examConfig.watermark!==undefined) window.examConfig.watermark=0;
-        if(window.examConfig.monitor) window.examConfig.monitor.enabled=0;
+      if(examNoWatermarkOn()){
+        var wm=document.querySelectorAll(".mask_div,[class*=watermark],[class*=waterMark],[class*=exam-watermark],[class*=ExamWatermark]");
+        for(var i=0;i<wm.length;i++){ try{ wm[i].style.display="none"; wm[i].style.opacity="0"; wm[i].style.pointerEvents="none"; }catch(_){} }
       }
-      // 拦 掉 监考 轮 询 上 报 (ChaoxingMonitor / reportSwitch / reportAbnormal)
-      try{ if(window.ChaoxingMonitor && window.ChaoxingMonitor.stop) window.ChaoxingMonitor.stop(); }catch(_){}
-      try{ window.reportSwitchScreen=undefined; window.reportAbnormal=undefined; }catch(_){}
+      if(examBlockMonitorOn()){
+        if(window.examConfig){
+          if(window.examConfig.snapshot) window.examConfig.snapshot.enable=0;
+          if(window.examConfig.webLifecycle) window.examConfig.webLifecycle.enabled=0;
+          if(window.examConfig.watermark!==undefined) window.examConfig.watermark=0;
+          if(window.examConfig.monitor) window.examConfig.monitor.enabled=0;
+        }
+        // 拦掉监考轮询上报 (ChaoxingMonitor / reportSwitch / reportAbnormal)
+        try{ if(window.ChaoxingMonitor && window.ChaoxingMonitor.stop) window.ChaoxingMonitor.stop(); }catch(_){}
+        try{ window.reportSwitchScreen=undefined; window.reportAbnormal=undefined; }catch(_){}
+      }
     }catch(e){}
   }
   function tryCloseMonitor(){
     try{
+      if(!examBlockMonitorOn()) return;
       if(typeof window.closeMonitor==="function") window.closeMonitor();
       if(window.examConfig && window.examConfig.snapshot) window.examConfig.snapshot.enable=0;
       if(window.examConfig && window.examConfig.webLifecycle) window.examConfig.webLifecycle.enabled=0;
@@ -3173,18 +3198,73 @@
     focusPatched=true;
     setMsg("focus pinned (切屏脱敏)");
   }
+  /**
+   * 从原生桥同步/异步读一次用户配置，merge 进全局 CFG。
+   *
+   * **为什么要单独封一个函数**：桥有两种，返回值类型不同 ——
+   *   · JSI（window.kaKsnBridge）  ：`ksnLoadConfig()` 同步返回字符串
+   *   · 二路桥（ksnmsg）           ：shim 是 `_ksnCall("cfg")`，返回 **Promise**
+   *   （见 _ksnCall 的实现：`return new Promise(...)`，app.js:37）
+   *
+   * 原来的写法是 `var r=BRIDGE.ksnLoadConfig(); if(r && r.length>2) {...}`
+   * —— 在 msg 桥下 `r` 是 Promise，`r.length` 是 undefined，
+   * 整个 if 恒为假，**刷新完全空转**。而 msg 桥正是 JSI 被宿主 webview
+   * 忽略时的兜底路径（某些机型/版本），也就是说这些开关在那些机器上
+   * 永远不会生效。这里改成两种返回都接。
+   */
+  function reloadCfgFromBridge(){
+    try{
+      if(!(BRIDGE && typeof BRIDGE.ksnLoadConfig==="function")) return;
+      var apply=function(raw){
+        try{
+          if(raw && (""+raw).length>2){
+            // 只 merge DEFAULTCFG + 用户配置（与 loadCfg 的三方 merge 相比少了
+            // assets/ksn-ai.json 那一层）。当前包里没有该 asset，所以等价；
+            // 若将来加了 asset 预设，这里要同步改成三方 merge。
+            CFG=mergeCfg(DEFAULTCFG, JSON.parse(raw));
+          }
+        }catch(_){}
+      };
+      var r=BRIDGE.ksnLoadConfig();
+      if(r && typeof r.then==="function"){
+        r.then(apply)["catch"](function(){});   // msg 桥：异步
+      }else{
+        apply(r);                                // JSI：同步
+      }
+    }catch(_){}
+  }
+
+  // 配置刷新计数：每 10 tick（5s）重读一次配置。
+  // 为什么必须在循环里刷：这个循环**只读全局 CFG**，而 loadCfg() 的调用点
+  // 几乎都在 `if(!ksnOn) return;` 之后。用户在设置页改完开关回到考试页时，
+  // 如果没人刷新 CFG，改的开关要等下次 loadCfg 才生效（可能一直不生效）。
+  // 这里直接走同步桥读，开销极小（一次字符串 + JSON.parse），5s 一次足够。
+  var _examCfgTick=0;
   safeInterval(function(){
-    var onExam=/exam|monitor|onlineexam|ChaoxingMonitor|exam-ans/i.test(location.href)||/监考|考试|closeMonitor/.test(document.body&&document.body.innerHTML||"");
+    _examCfgTick++;
+    if(_examCfgTick % 10 === 1){
+      // 用统一的读配置入口，兼容 JSI(同步返回串) 与 msg(返回 Promise) 两种桥。
+      reloadCfgFromBridge();
+    }
+    var onExam=/exam|monitor|onlineexam|ChaoxingMonitor|exam-ans/i.test(location.href)||/监考|考试|closeMonitor/.test(document.body&&document.body.innerText||"");
     if(onExam){ tryCloseMonitor(); if(focusPinOn()) pinFocus(); hideExamWatch(); }
     hideAbnormalPopups();
   },500,"exam.anticheat");
 
   // 启动即应用 时间覆盖 + 切屏脱敏 (脱敏 受 面板 切屏脱敏 开关 控)
   (function(){
-    // 预读 用户配置 (native 同步桥), 面板开关 启动即生效
-    if(BRIDGE && typeof BRIDGE.ksnLoadConfig==="function"){
-      try{ var raw=BRIDGE.ksnLoadConfig(); if(raw&&raw.length>2){ CFG=mergeCfg(DEFAULTCFG, JSON.parse(raw)); } }catch(e){}
-    }
+    // 预读 用户配置, 面板开关 启动即生效（同样兼容两种桥）
+    reloadCfgFromBridge();
+    // ★ CFG 必须有值，哪怕是默认值。
+    //
+    // 为什么：examNoWatermarkOn / examBlockMonitorOn / examHidePopupOn /
+    // focusPinOn 四个判断都只读全局 CFG，而 loadCfg() 的调用点几乎全在
+    // `if(!ksnOn) return;` 之后（ksnOn 初值 false）。于是「没开自动答题、
+    // 只是进考试页」这种情况下 CFG 一直是 null，
+    // 用户明明在设置里打开了「去水印/拦监考/隐藏弹窗/切屏脱敏」，
+    // 这四个开关**全部不生效** —— 等于开关是假的。
+    // 这里补一个兜底：预读失败也置成默认对象，后面 setMsg 的开关判断才有依据。
+    if(!CFG){ try{ CFG=mergeCfg(DEFAULTCFG, {}); }catch(_){ CFG=null; } }
   })();
   applyDateOverride();
   if(focusPinOn()) pinFocus();

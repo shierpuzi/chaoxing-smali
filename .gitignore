@@ -21,3 +21,6 @@ __pycache__/
 
 # 真机截图/UI dump 含真实账号、课程、界面信息，不入库
 /tests/evidence/
+
+# 复核/临时验证脚本（一次性产物，不入库）
+/tools/unpack707/

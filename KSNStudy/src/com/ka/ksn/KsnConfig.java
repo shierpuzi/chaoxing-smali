@@ -54,6 +54,47 @@ public class KsnConfig {
         }catch(Throwable t){ Log.w("KSN","markOnboarded err "+t); }
     }
 
+    /** 考试脱控总开关 —— 给 **smali 补丁**调用。
+     *
+     *  背景：B 组 9 个补丁原本是「编译期把方法体清空成 return-void」，
+     *  这样脱控是**永久生效**的，运行时开关管不到。
+     *  改成「方法体开头插一段判断」后，这里就是那段判断的入口：
+     *    · 返回 true  → 补丁生效（跳过原生逻辑，即原来的脱控行为）
+     *    · 返回 false → 补丁不生效（继续执行原生逻辑，等于没打这个补丁）
+     *
+     *  为了能在 smali 里低成本调用，**结果缓存在静态字段里**（只在首次读盘）：
+     *  这些方法在考试页会被高频调用（每次监考指令下发一次），
+     *  每次都读 JSON 文件不可接受。
+     *
+     *  注意：缓存只在进程内有效。用户在设置页改开关后会调 {@link #resetGuardCache()}，
+     *  下次判断即生效，不用重启 App。
+     */
+    private static volatile int sGuardCache = -1;   // -1=未读, 0=关, 1=开
+
+    /** 是否启用考试脱控（B 组补丁）。默认 **false**。 */
+    public static boolean examGuardOn() {
+        try {
+            int c = sGuardCache;
+            if (c >= 0) return c == 1;
+            boolean on = false;
+            try {
+                Context ctx = KsnApp.app();
+                if (ctx != null) {
+                    String raw = load(ctx);
+                    if (raw != null && raw.length() > 2) {
+                        org.json.JSONObject o = new org.json.JSONObject(raw);
+                        on = o.optBoolean("examGuard", false);
+                    }
+                }
+            } catch (Throwable t) { /* 读不到就当关 */ }
+            sGuardCache = on ? 1 : 0;
+            return on;
+        } catch (Throwable t) { return false; }
+    }
+
+    /** 设置页改了开关后调它，让下一次 examGuardOn() 重新读盘 */
+    public static void resetGuardCache() { sGuardCache = -1; }
+
     /** 自动答题引擎 dump 尾部 (ksn_dump.jsonl 最后 n 行)。
      *
      *  ksnDump 自 2026-12 起因隐私（含题干/模型原文）改为「默认关」，只在

@@ -127,6 +127,56 @@ def render(text, ins, header_lines=()):
 KSN_ATTACH = 'Lcom/ka/ksn/KsnAttach;'
 KSN_INJECT = 'Lcom/ka/ksn/KsnInject;'
 KSN_APP = 'Lcom/ka/ksn/KsnApp;'
+KSN_CONFIG = 'Lcom/ka/ksn/KsnConfig;'
+
+
+def guard_ins(method_ret='V', tag=''):
+    """生成「考试脱控受开关控制」的前置判断。
+
+    用法：把原来 `mode='replace_body', ins=['return-void']` 的补丁
+    改成 `mode='insert_at_body_start', ins=guard_ins()`，
+    并在方法末尾保持原有逻辑不动。
+
+    生成逻辑（无返回值方法）：
+        invoke-static {}, Lcom/ka/ksn/KsnConfig;->examGuardOn()Z
+        move-result v0            # 用一个临时寄存器
+        if-eqz v0, :ksn_guard_skip
+        return-void               # 开关开 → 提前返回（= 原来的脱控效果）
+        :ksn_guard_skip
+        # 开关关 → 落到原方法体，照常执行原生逻辑
+
+    注意：这里用 v0，要求方法至少 `.registers` 容得下一个临时寄存器。
+    B 组那几个 execute 方法实测都是 .registers 5（locals=4+params），够用。
+    如果某个方法寄存器吃紧，用 highReg=True 改成借 p 寄存器。
+    """
+    #
+    # ⚠ 标签名必须**按补丁唯一**：smali 的标签作用域是**整个文件**，不是方法。
+    #   hy5$a.smali 里 B5a(K) 和 B5b(P) 是两个方法，若都用 `:ksn_guard_skip`，
+    #   汇编直接报 "There is already a label with that name"（实测踩过）。
+    #   所以用补丁 id 生成 `:ksn_guard_<id>`。
+    lbl = ':ksn_guard_' + re.sub(r'[^A-Za-z0-9_]', '_', tag) if tag else ':ksn_guard_skip'
+    if method_ret == 'V':
+        return [
+            'invoke-static {}, %s->examGuardOn()Z' % KSN_CONFIG,
+            'move-result v0',
+            'if-eqz v0, %s' % lbl,
+            'return-void',
+            lbl,
+        ]
+    return []
+
+
+# 需要「开关控制」的 B 组补丁：把 replace_body 换成条件跳过。
+# 其余 B 组（B2b/B5a/B5b 等无独立入口的）保持原样，它们随 examGuard 一起走
+# —— 因为它们的触发路径本身已被上游 execute 的开关挡住。
+GUARDABLE = {
+    'B1-snapshot': 'V',
+    'B2a-lifecycle-exec': 'V',
+    'B3-topview': 'V',
+    'B4-screen-monitor': 'V',
+    'B6-ime-lockdown': 'V',
+    'B7-face-collect': 'V',
+}
 
 PATCHES = [
 
@@ -186,66 +236,66 @@ PATCHES = [
 
     dict(id='B1-snapshot',
          group='B', file='classes11/xsg.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public execute(Ljava/lang/String;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B1-snapshot'),
          why='CLIENT_SNAPSHOT（小窗/快照/抓拍）→ 清空，不再上报'),
 
     dict(id='B2a-lifecycle-exec',
          group='B', file='classes11/rej.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public execute(Ljava/lang/String;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B2a-lifecycle-exec'),
          why='CLIENT_WEB_LIFECYCLE.execute → 不再写 enabled 开关'),
 
     dict(id='B2b-lifecycle-changed',
          group='B', file='classes11/rej.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public onChanged(Laij;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B2b-lifecycle-changed'),
          why='CLIENT_WEB_LIFECYCLE.onChanged → 切屏/息屏事件不再上报（此路不读 enabled）'),
 
     dict(id='B3-topview',
          group='B', file='classes11/bij.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public execute(Ljava/lang/String;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B3-topview'),
          why='CLIENT_MONITOR_TOP_VIEW（悬浮窗检测）→ 清空'),
 
     dict(id='B4-screen-monitor',
          group='B', file='classes11/mrf.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public execute(Ljava/lang/String;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B4-screen-monitor'),
          why='CLIENT_SCREEN_MONITOR（考试定时截屏取证）→ 清空，采样器不会启动'),
 
     dict(id='B5a-appswitch-fg',
          group='B', file='classes9/hy5$a.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public K(Landroid/app/Activity;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B5a-appswitch-fg'),
          why='回前台：不再写 onAppForeground 取证日志、不再重启采样计时器'),
 
     dict(id='B5b-appswitch-bg',
          group='B', file='classes9/hy5$a.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public P(Landroid/app/Activity;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B5b-appswitch-bg'),
          why='切后台：不再写 onAppBackground（切屏判定的核心证据）'),
 
     dict(id='B6-ime-lockdown',
          group='B', file='classes11/lr2.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public execute(Ljava/lang/String;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B6-ime-lockdown'),
          why='CLIENT_LIMIT_KEYBOARD.execute → 清空。k 只在本方法里被写，'
              '清空后 W()/T()/X() 全部不会被激活（receiver 空转）'),
 
     dict(id='B7-face-collect',
          group='B', file='classes11/ky5.smali',
-         mode='replace_body',
+         mode='insert_at_body_start',
          sig='.method public execute(Ljava/lang/String;)V',
-         ins=['return-void'],
+         ins=guard_ins('V','B7-face-collect'),
          why='CLIENT_FACE_COLLECTION（考试人脸抓拍）→ 清空'),
 
     # ======== C · qcxs 7.0.6 指南里的参考修复，逐条在本 build 落地 ========
@@ -335,7 +385,7 @@ def do_insert_after(text, p):
         raise SystemExit('anchor 命中 %d 次（要求 1）' % len(hits))
     pos = start + hits[0] + len(p['anchor'])
     e = eol_of(text)
-    payload = (e + e + '    ' + MARK + e + render(text, p['ins']))
+    payload = (e + e + '    ' + MARK + ' · ' + p['id'] + e + render(text, p['ins']))
     return text[:pos] + payload + text[pos:]
 
 
@@ -350,7 +400,7 @@ def do_insert_before_ret(text, p):
     while text[pos] in '\r\n':
         pos += 1
     e = eol_of(text)
-    payload = ('    ' + MARK + e + render(text, p['ins']) + e + e)
+    payload = ('    ' + MARK + ' · ' + p['id'] + e + render(text, p['ins']) + e + e)
     return text[:pos] + payload + text[pos:]
 
 
@@ -359,7 +409,10 @@ def do_insert_at_body_start(text, p):
     head, body, tail = split_head_body(text[start:end])
     e = eol_of(text)
     body = body.rstrip('\n')
-    new = (head + e + e + '    ' + MARK + e + render(text, p['ins']) + e
+    # 幂等标记必须带 id：主循环用 (MARK + ' · ' + id) 判断「是否已应用」，
+    # 只写裸 MARK 会让 insert_at_body_start 的补丁**每次都被重复插入**
+    # （实测 hy5$a 的 B5a/B5b 各被插两次 → 同名标签冲突 → 汇编失败）。
+    new = (head + e + e + '    ' + MARK + ' · ' + p['id'] + e + render(text, p['ins']) + e
            + e + body + e + tail)
     return text[:start] + new + text[end:]
 
@@ -385,12 +438,22 @@ def do_replace_text(text, p):
         head = method[:hits[0]]
         consts = [m.start() for m in re.finditer(re.escape(p['old']), head)]
         if not consts:
+            # 幂等：已经替换过（old 没了但 new 在 iput 前）→ 视为已应用，跳过。
+            # 这条很关键：smali_build.py 会在 apply 之后再跑一次 patcher，
+            # 没有这个分支时第二次必然 SystemExit「iput 之前没有 const/4 p1, 0x1」，
+            # 表现成「补丁失败，未回编」——明明第一次已经成功了。
+            news = [m.start() for m in re.finditer(re.escape(p['new']), head)]
+            if news:
+                return text
             raise SystemExit('iput 之前没有 %r' % p['old'])
         c = consts[-1]
         method = method[:c] + p['new'] + method[c + len(p['old']):]
         return text[:start] + method + text[end:]
     n = method.count(p['old'])
     if n != 1:
+        # 幂等：old 不存在但 new 恰好出现 1 次 → 已经替换过，跳过
+        if n == 0 and method.count(p['new']) == 1:
+            return text
         raise SystemExit('%r 命中 %d 次（要求 1）' % (p['old'], n))
     return text[:start] + method.replace(p['old'], p['new']) + text[end:]
 
