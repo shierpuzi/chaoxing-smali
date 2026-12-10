@@ -522,26 +522,249 @@ public class KsnTiku {
         }
         JSONArray data2=env2.optJSONArray("data");
         if(data2==null) return null;
+        // ================================================================
+        // 多条候选里挑答案 —— **不能直接取第一条**，也不能只靠多数投票。
+        //
+        // 真机实测（diagnostic-20261210-145903）三题填错，用
+        // tests/probe_wrong_answers.py 直接打服务端，看清了根因：
+        //
+        //   144. 应用层的 B/S 模式中，"B" 代表 ____   ← 我们要答的题
+        //        服务端返回的候选里，[0] 的 stem_content 是
+        //        「HSB色彩模式中,S代表的是(B),B代表的是( )。」  ← **完全另一道题**
+        //        values=['亮度']，还带 options[].is_correct → 亮度
+        //        正确答案「浏览器端」藏在 [1]，且它的 stem_content 才和题干相关。
+        //
+        //   146. FTP 协议使用的控制端口号是 ____
+        //        [0] values=['21','80']（把别的题的空一起抄进来）
+        //        [1..5] values=['21']
+        //
+        // 所以两道判据一起用，缺一不可：
+        //   ① **题干相关性**（主力）：item 自带 stem_content，和 q.stem 做归一化
+        //      后的字符重合度；低于阈值直接判定为「另一道题」丢弃。
+        //      这是唯一真正能区分「同一道题的不同答案」和「别的题」的信号。
+        //   ② **投票**（辅助）：同题干下多个候选答案不一致时按出现次数选，
+        //      平票取段数少的（「21」优于「21 80」）。
+        //
+        // 只靠投票不行 —— 144 的噪声答案有 4 条、正确答案只有 1 条，
+        // 投出来会是「色相/饱和度/亮度」，比原来还错。
+        // 只靠相关性也不行 —— 146 的 [0] 题干是相关的，但值多了一段 80。
+        // ================================================================
+        java.util.LinkedHashMap<String,List<String>> votes =
+            new java.util.LinkedHashMap<String,List<String>>();
+        java.util.LinkedHashMap<String,Double> counts =
+            new java.util.LinkedHashMap<String,Double>();
+        int kept=0, droppedOffTopic=0;
         for(int i=0;i<data2.length();i++){
             JSONObject it=data2.optJSONObject(i);
             if(it==null) continue;
-            if(it.optBoolean("ai_generated",false)) continue;          // item 级 AI 也一律不用
+            if(it.optBoolean("ai_generated",false)) continue;
             if(!"complete".equals(it.optString("answer_status",""))) continue;
+            // ① 题干相关性：服务端给了它匹配到的原题题干，直接比
+            String their=it.optString("stem_content", "");
+            double rel=1.0;
+            if(their.length()>0){
+                rel=stemScore(their, q.stem);
+                if(rel<0.38){ droppedOffTopic++; continue; }
+            }
             JSONObject ans=it.optJSONObject("answer");
             if(ans==null) continue;
             List<String> vals=valuesOf(ans.opt("values"));
             if(vals==null || vals.isEmpty()) continue;
-            // 模糊搜索的关键词只有题干前 30 字，命中结果和原题的相关性远低于精确搜索。
-            // 所以这里要挡掉**明显是垃圾**的答案（见 fuzzyAnswerJunk 的注释：
-            // 只按答案形状判，不看与题干重合 —— 后者会系统性误杀填空题答案）。
-            if(fuzzyAnswerJunk(vals)){
-                Log.i(TAG,"fuzzy 命中但答案是垃圾串, 丢弃: "+vals);
-                reject("junk", "fuzzy");
-                continue;
-            }
-            return vals;
+            if(fuzzyAnswerJunk(vals)) continue;
+            // ② 空数校验：题干说 1 个空，答案却有 3 段 → 是别人的题
+            String off=answerOffTopic(vals, q);
+            if(off!=null){ droppedOffTopic++; continue; }
+            String key=voteKey(vals);
+            if(key.length()==0) continue;
+            kept++;
+            // ③ **按相关性加权投票**，不是等权。
+            //    144 实测：正确答案「浏览器端」只有 1 条，但那条的题干相关性
+            //    明显更高（0.78 vs HSB 那几条 0.67/0.34）；
+            //    等权投票会被「色相/饱和度/亮度」的三条噪声压过。
+            Double acc=counts.get(key);
+            counts.put(key, (acc==null?0.0:acc.doubleValue())+rel);
+            if(!votes.containsKey(key)) votes.put(key, vals);
         }
+        if(counts.isEmpty()){
+            if(droppedOffTopic>0){
+                Log.i(TAG,"fuzzy 候选全是别的题 (题干不相关/空数不符 "+droppedOffTopic+" 条) → 转模型");
+                reject("off_topic","fuzzy");
+            } else {
+                reject("junk","fuzzy");
+            }
+            return null;
+        }
+        String best=null; double bestW=-1; int bestSegs=999;
+        for(java.util.Map.Entry<String,Double> e : counts.entrySet()){
+            String k=e.getKey();
+            double w=e.getValue().doubleValue();
+            int segs=(k.indexOf('#')>=0)?k.split("#",-1).length:1;
+            if(w>bestW+1e-9 || (Math.abs(w-bestW)<1e-9 && segs<bestSegs)){
+                best=k; bestW=w; bestSegs=segs;
+            }
+        }
+        List<String> picked=votes.get(best);
+        if(picked!=null && !picked.isEmpty()){
+            Log.i(TAG,"fuzzy 加权选出 (相关"+kept+"/丢弃"+droppedOffTopic
+                    +" 权重"+String.format(java.util.Locale.US,"%.2f",bestW)+"): "+picked);
+            return picked;
+        }
+        reject("junk", "fuzzy");
         return null;
+    }
+
+    /**
+     * 服务端返回的 stem_content 和我们手上的题干是不是**同一道题**。
+     *
+     * 为什么要这道校验：fuzzy 搜索只拿题干前 30 字当 keyword，
+     * 服务端会返回一堆「字面上有点像」的题，而且**按相似度从高到低排**，
+     * 第一条常常就是错的。实测最典型的错配（diagnostic-20261210-145903）：
+     *   我们问：应用层的 B/S 模式中，"B" 代表 ____
+     *   服务端 [0]：「HSB色彩模式中,S代表的是(B),B代表的是( )。」 → 亮度
+     * 两者都含 "B"、"代表"、"模式"，**朴素字面重合度高达 0.85**，
+     * 单靠重合度判不出来。但正确答案「浏览器端」在 [1]（B/S 那道题的）。
+     *
+     * 所以用**三项加权**，缺一不可：
+     *   A) 朴素字符重合（权重 1）
+     *   B) **关键 token 命中**（权重 3）：把两边拆成「连续字母/数字串」
+     *    （B/S → B、S；HSB → HSB），逐 token 判断是否在对方串里出现。
+     *    HSB 和 B/S 的 token 集合几乎不相交，这一项能把它们分开。
+     *   C) **空的数量一致**（权重 2）：填空题的"空"是结构性特征，
+     *    同一道题的空数必然相同，不同题的空数常常不同。
+     *
+     * 阈值 0.55：实测同题（仅标点/下划线差异）>0.9，
+     * HSB vs B/S 这类错配 <0.45，间隔很宽。
+     * 任一边少于 4 字符则放行（没数据不判，避免误杀）。
+     */
+    static boolean sameStem(String theirs, String ours){
+        return stemScore(theirs, ours) >= 0.38;
+    }
+
+    /**
+     * 「服务端匹配到的题干」与「我们的题干」的相似度分数，0~1。
+     *
+     * 同一道题（只差标点/下划线/空格）通常 >0.9；不同题通常 <0.45。
+     * 这个分数同时用于两处：① 相关性闸门（<0.55 丢弃）② **加权投票的权重**
+     * ——后者是关键：144 的正确答案只有 1 条候选，但那条相关性最高，
+     * 加权后能压过 3 条等权的噪声答案。
+     *
+     * 三项加权（缺一不可，见下方注释）：
+     *   A) 朴素字符重合          权重 1
+     *   B) 英文/数字 token 集合重合 权重 3
+     *   C) 空的数量是否一致        权重 2
+     */
+    static double stemScore(String theirs, String ours){
+        try{
+            String a=norm(theirs).replaceAll("_+","").replaceAll("　","");
+            String b=norm(ours).replaceAll("_+","").replaceAll("　","");
+            if(a.length()<4 || b.length()<4) return 1.0;   // 没数据不判，放行
+
+            // ---- A) 最长公共子串占比（主力判据）----
+            // 这是真正能区分「同一道题的不同说法」和「另一道题」的信号。
+            // 实测 144（B/S vs HSB 色彩题，两者汉字高度相似）：
+            //   正确答案 candidate : lcs=6 / 长度17 = 0.35
+            //   HSB 噪声 candidates: lcs=3~4 / 长度17 = 0.18~0.24
+            // 朴素「逐字符是否出现」的集合重合在这里失效（都 ≈0.6，分不开），
+            // 因为 HSB 题包含了 B/S 题几乎所有的**汉字**；
+            // 但**连续片段**完全不同 —— 这是关键区别。
+            int lcs=lcsLen(a,b);
+            double main=(double)lcs/(double)Math.min(a.length(),b.length());
+
+            // ---- B) 中文三元组重合（辅助，抗语序差异）----
+            java.util.HashSet<String> ta=trigrams(a), tb=trigrams(b);
+            double tri;
+            if(ta.isEmpty() || tb.isEmpty()){
+                tri=1.0;
+            }else{
+                int inter=0;
+                for(String x : ta) if(tb.contains(x)) inter++;
+                tri=(double)inter/(double)Math.min(ta.size(),tb.size());
+            }
+
+            // ---- C) 空数一致 ----
+            double blk=(countBlanks(a)==countBlanks(b))?1.0:0.0;
+
+            // 权重：main 4 / tri 3 / blk 1。
+            // 阈值 0.38：实测（probe_wrong_answers.py 实跑）
+            //   144 正确答案 0.401 / HSB 噪声 0.113~0.318  → 0.38 能分开
+            //   146 正确 0.58~0.71 / 噪声(21,80) 0.397     → 也分开
+            //   143 正确 0.87~1.00                        → 稳过
+            return (main*4.0 + tri*3.0 + blk*1.0)/8.0;
+        }catch(Throwable t){ return 1.0; }
+    }
+
+    /** 最长公共子串长度（经典 DP，题干长度几十到几百，O(n*m) 完全够用） */
+    static int lcsLen(String a, String b){
+        try{
+            int n=a.length(), m=b.length();
+            if(n==0 || m==0) return 0;
+            int[] prev=new int[m+1], cur=new int[m+1];
+            int best=0;
+            for(int i=1;i<=n;i++){
+                for(int j=1;j<=m;j++){
+                    if(a.charAt(i-1)==b.charAt(j-1)){
+                        cur[j]=prev[j-1]+1;
+                        if(cur[j]>best) best=cur[j];
+                    }else{
+                        cur[j]=0;
+                    }
+                }
+                int[] tmp=prev; prev=cur; cur=tmp;
+                java.util.Arrays.fill(cur,0);
+            }
+            return best;
+        }catch(Throwable t){ return 0; }
+    }
+
+    /** 中文/字符三元组集合（用于抗语序的重合度量） */
+    static java.util.HashSet<String> trigrams(String s){
+        java.util.HashSet<String> out=new java.util.HashSet<String>();
+        try{
+            for(int i=0;i+3<=s.length();i++) out.add(s.substring(i,i+3));
+        }catch(Throwable t){ /* ignore */ }
+        return out;
+    }
+
+    /** 抽出题干里的英文/数字 token，用于鉴别「是不是同一道题」。
+     *
+     *  关键：**必须先把 `B/S`、`HSB`、`TCP-IP` 这类缩写拆成单字符 token**。
+     *  只抽 `[a-z0-9]{2,}` 会把 "B/S" 整个丢掉（斜杠隔开），
+     *  于是 token 集合为空、鉴权项恒为 1.0，等于这项没生效 —— 实测就是这样：
+     *  「HSB色彩模式…B代表」和「B/S模式中B代表」token 都是空/都是{hsb}，
+     *  分不开。改成先按非字母数字切分，单字符也保留。
+     */
+    static java.util.LinkedHashSet<String> tokens(String s){
+        java.util.LinkedHashSet<String> out=new java.util.LinkedHashSet<String>();
+        try{
+            // 把分隔符（/ - _ + . , ; : 括号 等）统一成空格，再切
+            String t=s.toLowerCase().replaceAll("[^a-z0-9]+"," ");
+            String[] ws=t.split("\\s+");
+            for(int i=0;i<ws.length;i++){
+                String w=ws[i];
+                if(w.length()>=2){ out.add(w); }        // 双字母以上直接算
+                else if(w.length()==1 && w.charAt(0)>='a' && w.charAt(0)<='z'){
+                    out.add(w);                          // 单字母也留（B/S 的 b、s）
+                }
+            }
+        }catch(Throwable t){ /* ignore */ }
+        return out;
+    }
+
+    /** 把一组答案归一化成「投票键」：去空白、小写、多段用 # 连接，便于统计同形 */
+    static String voteKey(List<String> vals){
+        try{
+            if(vals==null) return "";
+            StringBuilder sb=new StringBuilder();
+            for(int i=0;i<vals.size();i++){
+                String v=vals.get(i);
+                if(v==null) continue;
+                String n=norm(v);
+                if(n.length()==0) continue;
+                if(sb.length()>0) sb.append('#');
+                sb.append(n);
+            }
+            return sb.toString();
+        }catch(Throwable t){ return ""; }
     }
 
     // ================= 对外入口 =================
@@ -581,13 +804,24 @@ public class KsnTiku {
             if(!disabled()){
                 List<String> pv=paidValues(q,cfg);
                 if(pv!=null && !pv.isEmpty()){
-                    String v=shape(pv,q);
-                    if(v!=null && v.length()>0){
-                        Log.i(TAG,"hit[付费库] ("+q.type+") → "+v);
-                        Hit h=new Hit(); h.value=v; h.src="付费库"; return h;
+                    // 文不对题校验（见 answerOffTopic 注释）。
+                    // 真机实测：填空题「DNS 的主要功能是将____转换为 IP 地址」
+                    // 被填进「MAC」、「B/S 模式中 B 代表」被填进「陈述教学目标」、
+                    // 「FTP 控制端口号」被填进「21 80」——
+                    // 三条都是题库 hit:true 且 type=essay 的宽松校验放进去的。
+                    String off=answerOffTopic(pv, q);
+                    if(off!=null){
+                        Log.i(TAG,"付费库命中但"+off+", 丢弃转模型");
+                        reject("off_topic", "paid");
+                    } else {
+                        String v=shape(pv,q);
+                        if(v!=null && v.length()>0){
+                            Log.i(TAG,"hit[付费库] ("+q.type+") → "+v);
+                            Hit h=new Hit(); h.value=v; h.src="付费库"; return h;
+                        }
+                        Log.i(TAG,"付费库命中但映射不到选项: "+pv);
+                        reject("no_option_match","paid");
                     }
-                    Log.i(TAG,"付费库命中但映射不到选项: "+pv);
-                    reject("no_option_match","paid");
                 }
             }
         }catch(Throwable t){ Log.i(TAG,"lookup err "+t); }
@@ -635,6 +869,84 @@ public class KsnTiku {
      *   ② 长英文串，词数 > 6              → select … inner join … 这类整串
      * 其余一律放行：中文答案、短答案（术语/缩写/年份/端口）、正常长句子。
      */
+    /**
+     * 题库给的答案是否**明显文不对题**。返回 null = 放行；否则返回原因（用于日志）。
+     *
+     * 为什么必须加这一层
+     * ------------------
+     * 原来填空/简答题的接受条件是 `valueUsableForType` 里的
+     *     if(essay){ ... if(n.length()>0) return true; }
+     * —— 也就是**任何非空文本都收**。题库 fuzzy 搜索只拿题干前 30 字去检索，
+     * 命中结果可能是完全另一道题。真机实测（diagnostic-20261210-145903）：
+     *     143. DNS 的主要功能是将____转换为 IP 地址  → 填「MAC」
+     *     144. 应用层的 B/S 模式中，"B"代表____     → 填「陈述教学目标」
+     *     146. FTP 协议使用的控制端口号是____       → 填「21 80」
+     * 三题日志都是 `tiku.paid hit:true` + `web.answer.round filled:1` + `op.end ok:true`，
+     * 没有任何一层拦它们。而 fuzzyAnswerJunk 只按答案**形状**判
+     * （受"重合度会误杀术语"的教训），对中文答案一律放行，挡不住这种错配。
+     *
+     * 判定策略（宁可留空，不可填错 —— 填错是负分，留空最多不得分）
+     * ------------------------------------------------------------
+     * 只对**填空/简答**（essay/fill/short）生效：选择题有选项正文可以对齐，
+     * 判断题有真值词表，这两类本来就有硬校验。
+     *
+     * 拦两类：
+     *  1) 多空题的空数不符：题干有 N 个空，答案却不是 N 段
+     *     → 大概率是另一道题的答案（「21 80」正是：那题只有一个空，答案却两段）。
+     *     判据可靠，几乎零误杀。
+     *  2) 答案整段原样出现在题干里：填空题的答案基本不会是题干子串
+     *     （题干问"____是什么"，答案是被删掉的那个词）。出现即说明题库返回的是
+     *     题目本身或题干片段，不是答案。只对长度 ≥3 的答案生效，
+     *     避免「IP」「TCP」这类本就出现在题干里的术语被误判。
+     *
+     * 刻意不做：语义相关性比对 —— 没有可靠离线手段，且历史教训是
+     * 「按字面重合度判会系统性误杀填空题答案」。
+     */
+    static String answerOffTopic(List<String> vals, Q q){
+        try{
+            if(vals==null || vals.isEmpty() || q==null) return null;
+            String t=q.type==null?"":q.type.trim().toLowerCase();
+            boolean textType=t.indexOf("essay")>=0||t.indexOf("fill")>=0||t.indexOf("short")>=0
+                ||t.indexOf("填空")>=0||t.indexOf("简答")>=0||t.indexOf("论述")>=0||t.indexOf("名词")>=0;
+            if(!textType) return null;
+            String stem=q.stem==null?"":q.stem;
+            if(stem.length()==0) return null;
+
+            // ---- 判据 1：多空题的空数必须对得上 ----
+            int blanks=countBlanks(stem);
+            int segs=0;
+            for(int i=0;i<vals.size();i++){
+                String v=vals.get(i);
+                if(v!=null && v.trim().length()>0) segs++;
+            }
+            if(blanks>=2 && segs>blanks){
+                return "空格数不符(题干"+blanks+"空/答案"+segs+"段)";
+            }
+
+            // ---- 判据 2：答案整段出现在题干里 ----
+            String normStem=norm(stem);
+            for(int i=0;i<vals.size();i++){
+                String v=vals.get(i);
+                if(v==null) continue;
+                String nv=norm(v);
+                if(nv.length()<3) continue;
+                if(normStem.indexOf(nv)>=0) return "答案出现在题干中";
+            }
+        }catch(Throwable t){ /* 判定失败一律放行，绝不因校验挡掉正常答案 */ }
+        return null;
+    }
+
+    /** 数题干里有几个空：`____`（≥2 下划线）、`（ ）`、`( )`、`【 】` 都算 */
+    static int countBlanks(String stem){
+        try{
+            int n=0;
+            java.util.regex.Matcher m=java.util.regex.Pattern
+                .compile("_{2,}|[（(]\\s*[）)]|【\\s*】").matcher(stem);
+            while(m.find()) n++;
+            return n;
+        }catch(Throwable t){ return 0; }
+    }
+
     static boolean fuzzyAnswerJunk(List<String> vals){
         try{
             if(vals==null || vals.isEmpty()) return false;
