@@ -456,7 +456,13 @@
   function qOptionEls(box){
     var out=[];
     // ① 手机端考试页实测：.answerList（单选/多选共用；多选额外带 .mulChoice）
-    var al=box.querySelectorAll(".answerList");
+    //    **必须包含 .singleChoice / .mulChoice**：真机日志实测有页面
+    //    只有 singleChoice 而**没有** answerList（diagnostic-20261210-143237）：
+    //      fill: spans=4 letters=[A.singleChoice,B.singleChoice,C.singleChoice,D.singleChoice]
+    //    这类页面原来落到 ④ 结构反推，返回的是容器**内部**的小 span，
+    //    而选中标记 `on` 挂在**容器本身**上 → 点 span 无效、_isChecked 也读不到。
+    //    容器才是可点、可判定的那个元素。
+    var al=box.querySelectorAll(".answerList,.singleChoice,.mulChoice,.multiChoice");
     if(al && al.length){ return Array.prototype.slice.call(al); }
     // ② 旧版网页结构
     var a=box.querySelectorAll("span[orichoice]");
@@ -1388,8 +1394,13 @@
             var p=x.parentNode, hop=0;
             while(p && p!==document.body && hop<3){
               var cn=(" "+(p.className||"")+" ").toLowerCase();
-              // 这些是「选项整体」的典型容器
-              if(/(^|\s)(answerbg|answerlist|answer_p|choice|option|label|item)(\s|$)/.test(cn)) return p;
+              // 这些是「选项整体」的典型容器。
+              // singlechoice / multichoice 单独列出：真机实测的选项容器就是
+              //   <div class="singleChoice answerList radioList singleoption on" name="D">
+              // 而 `choice` 那个分支靠单词边界匹配，singlechoice 是**连写**，
+              // 不会命中 —— 少了这两个词，向上找祖先会直接落到题目容器上，
+              // 点下去等于点整题（可能触发题干事件、也可能什么都不发生）。
+              if(/(^|\s)(answerbg|answerlist|answer_p|choice|singlechoice|multichoice|mulchoice|option|label|item)(\s|$)/.test(cn)) return p;
               if(p.tagName && /^(LABEL|LI)$/.test(p.tagName)) return p;
               p=p.parentNode; hop++;
             }
@@ -1397,58 +1408,83 @@
           return x;
         })(el);
         // ① 延迟点击：坐标由原生在执行那一刻回调页面来取，最准。
+        //
+        // ★ 这里**不再直接 return**。
+        //
+        // 原来的写法是 `var dfd=ksnTapDeferred(tapEl); if(dfd) return true;` ——
+        // 只要原生队列收下了这个 token 就返回，后面 ②合成事件 / ③click
+        // 两条兜底**永远不会执行**。真机日志印证了这个代价
+        // （diagnostic-20261210-143237）：
+        //     multi 提交 1 个点击(1s 间隔): B
+        //     web.tap.verify {want:"B", hit:0, ok:0, detail:"B:off"}
+        // 也就是「原生说自己点了、页面说没选中」，而兜底路径一次都没跑过。
+        //
+        // 现在：延迟点击仍然提交（它是最准的一层），但**同时**立刻补一遍
+        // 合成事件 + click。理由：
+        //   · 原生注入失败时（坐标换算、WebView 不吃 dispatchTouchEvent、
+        //     事件被页面 isTrusted 判断挡掉），兜底必须有机会生效；
+        //   · 三层都指向同一个元素，重复触发的最坏结果是「同一项被 toggle 两次」，
+        //     而 _isChecked 回读 + tap.verify 会把这个情况暴露出来，
+        //     比「什么都不发生、日志还说成功」好得多；
+        //   · 于是由 _tapGuardOk / _isChecked 控制重试节奏，不再靠短路。
         var dfd=ksnTapDeferred(tapEl);
-        if(dfd) return true;
         var tapped=false;
         var rc=null;
         try{ rc=tapEl.getBoundingClientRect?tapEl.getBoundingClientRect():null; }catch(_){}
         var cx=rc?(rc.left+(rc.width||0)/2):0, cy=rc?(rc.top+(rc.height||0)/2):0;
 
-        // ① 原生注入真实触摸（最可靠）。
-        //    ★ 原生注入一旦成功，就**不再**发合成事件与 click ——
-        //    否则一次调用等于点两三下：在 toggle 语义的选项上
-        //    会把刚选中的又取消掉。多选题要点 3~4 个字母，最容易踩到。
+        // ① 原生注入真实触摸（最可靠的一层）。
+        //    注意这里**也不 return**：原生注入是否被页面接受，只有回读才知道
+        //    （见上面 tap.verify 的教训）。三层都跑，靠 _isChecked 收敛。
         try{
           if(BRIDGE && typeof BRIDGE.ksnNativeTap==="function" && cx>0 && cy>0){
             var r=BRIDGE.ksnNativeTap(cx, cy);
-            if(r==="ok"){ tapped=true; return true; }
+            if(r==="ok") tapped=true;
           }
         }catch(e){ ksnDiag("ksnTap native err "+e); }
 
-        // ② 合成事件序列（原生注入不可用时兜底）
+        // ③ 合成事件 + click（兜底层）。
+        //
+        // 时序设计（避免「三层叠加把同一个选项 toggle 两次」）：
+        //   · 原生延迟点击走**它自己的 1s 队列**，最先可能落在 ~1s 后；
+        //   · 这里的合成事件用 setTimeout 推迟 150ms 发，
+        //     且发之前**先回读一次** _isChecked —— 如果原生已经把这项选上了，
+        //     就跳过兜底，不再重复点。
+        //   这样正常路径下只有原生那一层真正生效；原生无效时兜底补上。
         var mo={bubbles:true,cancelable:true,view:window,button:0,
                 clientX:cx,clientY:cy,screenX:cx,screenY:cy,pageX:cx,pageY:cy};
         var sentTouch=false;
+        var fireSynthetic=function(){
+          try{
+            if(_isChecked(tapEl)) return;      // 原生已选上 → 兜底不必再点
+            if(typeof Touch==="function" && typeof TouchEvent==="function"){
+              var mkTouch=function(){
+                return new Touch({identifier:Date.now()%100000, target:tapEl,
+                  clientX:cx, clientY:cy, pageX:cx, pageY:cy, screenX:cx, screenY:cy,
+                  radiusX:2, radiusY:2, force:1});
+              };
+              var t1=mkTouch();
+              tapEl.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,cancelable:true,
+                touches:[t1], targetTouches:[t1], changedTouches:[t1]}));
+              var t2=mkTouch();
+              tapEl.dispatchEvent(new TouchEvent("touchend",{bubbles:true,cancelable:true,
+                touches:[], targetTouches:[], changedTouches:[t2]}));
+              sentTouch=true;
+            }
+          }catch(e){ ksnDiag("ksnTap touch err "+(e&&e.message?e.message:e)); }
+          try{ tapEl.dispatchEvent(new MouseEvent("mousedown",mo)); }catch(_){}
+          try{ tapEl.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
+          try{ tapEl.dispatchEvent(new MouseEvent("click",mo)); }catch(_){ try{ tapEl.click(); }catch(_){} }
+        };
+        // 原生队列没接单（没桥 / 桥无此方法 / 拒绝）→ 立刻补兜底。
+        // 接单了 → 推迟 150ms 再看要不要补，避免和原生那次 toggle 撞车。
+        // 这样在没有原生层的环境（单测 sandbox、纯网页版）里行为是同步的，
+        // 与改动前一致，测试仍能直接断言。
         try{
-          // ⚠ 关键：changedTouches 是 sequence<Touch>，传普通对象会抛 TypeError
-          //    （Failed to convert value to 'Touch'），而原先被 try{}catch(_){} 吞掉，
-          //    于是 touch 事件一个都没发出去 —— 这个 bug 藏了一整轮。
-          if(typeof Touch==="function" && typeof TouchEvent==="function"){
-            var mkTouch=function(){
-              return new Touch({identifier:Date.now()%100000, target:tapEl,
-                clientX:cx, clientY:cy, pageX:cx, pageY:cy, screenX:cx, screenY:cy,
-                radiusX:2, radiusY:2, force:1});
-            };
-            var t1=mkTouch();
-            tapEl.dispatchEvent(new TouchEvent("touchstart",{bubbles:true,cancelable:true,
-              touches:[t1], targetTouches:[t1], changedTouches:[t1]}));
-            var t2=mkTouch();
-            tapEl.dispatchEvent(new TouchEvent("touchend",{bubbles:true,cancelable:true,
-              touches:[], targetTouches:[], changedTouches:[t2]}));
-            sentTouch=true;
-          }
-        }catch(e){ ksnDiag("ksnTap touch err "+(e&&e.message?e.message:e)); }
-
-        // ③ 只发**一次** click。
-        //    原先是 MouseEvent("click") 之后又 el.click()，等于点两下，
-        //    在只认 click 的页面上会把刚选中的 toggle 回去（实测 6/8→4/8）。
-        //    但也不能因为发过 touch 就完全不发 click —— 只认 click 的页面
-        //    会一个事件都收不到（实测 bind=click 8/8 → 1/8）。
-        //    正确做法：touch 之后**仍然**补一次 click，只是绝不重复补。
-        try{ tapEl.dispatchEvent(new MouseEvent("mousedown",mo)); }catch(_){}
-        try{ tapEl.dispatchEvent(new MouseEvent("mouseup",mo)); }catch(_){}
-        try{ tapEl.dispatchEvent(new MouseEvent("click",mo)); }catch(_){ try{ tapEl.click(); }catch(_){} }
-        return tapped || sentTouch;
+          if(dfd) setTimeout(fireSynthetic, 150);
+          else fireSynthetic();
+        }catch(_){ fireSynthetic(); }
+        return tapped || sentTouch || (dfd?"deferred":"clicked");
       }
       function _optionGroups(){        var groups=[];
         // 先按「题目容器」分组（真机结构 .singleQuesId / .wid750 等）
